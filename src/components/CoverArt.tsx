@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Disc3 } from 'lucide-react';
 import type { AdaptivePalette } from '../types';
 import { DEFAULT_PALETTE } from '../utils/colorExtract';
@@ -22,6 +22,12 @@ export const CoverArt: React.FC<CoverArtProps> = ({
   spin = false,
   className = '',
 }) => {
+  const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [src]);
+
   const dim = typeof size === 'number' ? `${size}px` : size;
   const iconSize = typeof size === 'number' ? Math.max(16, Math.round(size * 0.42)) : 48;
 
@@ -34,8 +40,8 @@ export const CoverArt: React.FC<CoverArtProps> = ({
         borderRadius: `${radius}px`,
       }}
     >
-      {src ? (
-        <img src={src} alt={alt} draggable={false} />
+      {src && !imgError ? (
+        <img src={src} alt={alt} draggable={false} onError={() => setImgError(true)} />
       ) : (
         <div
           className="cover-art-fallback"

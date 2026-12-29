@@ -1,5 +1,5 @@
 import React from 'react';
-import { Film, HardDrive, Music2, Play, Sparkles } from 'lucide-react';
+import { Cloud, Download, Film, HardDrive, Loader2, Music2, Play, Sparkles } from 'lucide-react';
 import type { Track } from '../types';
 import { formatFileSize, formatTime } from '../utils/lrcParser';
 import { getFileExtension } from '../utils/metadata';
@@ -8,13 +8,19 @@ import { CoverArt } from './CoverArt';
 interface MediaInfoPanelProps {
   currentTrack: Track | null;
   allTracks: Track[];
+  downloadingTrackId?: string | null;
   onPlayTrack: (track: Track) => void;
+  onSaveTrackOffline?: (track: Track) => void;
+  onRemoveTrackOffline?: (track: Track) => void;
 }
 
 export const MediaInfoPanel: React.FC<MediaInfoPanelProps> = ({
   currentTrack,
   allTracks,
+  downloadingTrackId = null,
   onPlayTrack,
+  onSaveTrackOffline,
+  onRemoveTrackOffline,
 }) => {
   if (!currentTrack) {
     return (
@@ -65,6 +71,15 @@ export const MediaInfoPanel: React.FC<MediaInfoPanelProps> = ({
             {isVideo ? <Film size={13} /> : <Music2 size={13} />}
             <span>{formatLabel}</span>
           </div>
+          {(currentTrack.sourceType === 'gdrive' || currentTrack.sourceType === 'url') && (
+            <div className="media-meta-pill">
+              <Cloud size={12} style={{ color: 'var(--accent-secondary)' }} />
+              <span>
+                {currentTrack.sourceType === 'gdrive' ? 'Google Drive' : 'URL Online'}
+                {currentTrack.isOfflineCached ? ' (Offline)' : ' (Stream)'}
+              </span>
+            </div>
+          )}
           {isVideo && currentTrack.videoWidth && currentTrack.videoHeight && (
             <div className="media-meta-pill">
               <span>
@@ -96,6 +111,37 @@ export const MediaInfoPanel: React.FC<MediaInfoPanelProps> = ({
         >
           {currentTrack.fileName}
         </div>
+
+        {(currentTrack.sourceType === 'gdrive' || currentTrack.sourceType === 'url') && (
+          <div>
+            {!currentTrack.isOfflineCached && onSaveTrackOffline ? (
+              <button
+                className="glass-btn"
+                style={{ width: '100%', padding: '7px 11px', fontSize: 12 }}
+                disabled={downloadingTrackId === currentTrack.id}
+                onClick={() => onSaveTrackOffline(currentTrack)}
+              >
+                {downloadingTrackId === currentTrack.id ? (
+                  <>
+                    <Loader2 size={13} className="spin-anim" /> Mengunduh untuk Offline...
+                  </>
+                ) : (
+                  <>
+                    <Download size={13} /> Simpan Offline ke Perangkat
+                  </>
+                )}
+              </button>
+            ) : currentTrack.isOfflineCached && onRemoveTrackOffline ? (
+              <button
+                className="glass-btn"
+                style={{ width: '100%', padding: '7px 11px', fontSize: 12 }}
+                onClick={() => onRemoveTrackOffline(currentTrack)}
+              >
+                <Cloud size={13} /> Tersimpan Offline (Klik untuk Hapus File Lokal)
+              </button>
+            ) : null}
+          </div>
+        )}
       </div>
 
       <div>

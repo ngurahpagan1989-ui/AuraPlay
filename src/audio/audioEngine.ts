@@ -27,16 +27,19 @@ export const EQ_PRESETS: Record<string, number[]> = {
 
 export interface AudioEventHandlers {
   onTimeUpdate: (time: number) => void;
-  onLoadedMetadata: (duration: number) => void;
+  onLoadedMetadata: (duration: number, videoWidth?: number, videoHeight?: number) => void;
   onPlay: () => void;
   onPause: () => void;
   onEnded: () => void;
   onError?: (message: string) => void;
+  onBufferingChange?: (buffering: boolean) => void;
 }
 
-function createConfiguredMedia(): HTMLVideoElement {
+function createConfiguredMedia(withAnonymousCors: boolean): HTMLVideoElement {
   const el = document.createElement('video');
-  el.crossOrigin = 'anonymous';
+  if (withAnonymousCors) {
+    el.crossOrigin = 'anonymous';
+  }
   el.preload = 'auto';
   el.playsInline = true;
   el.setAttribute('playsinline', '');
@@ -78,9 +81,9 @@ function reparentElement(parent: HTMLElement, child: HTMLElement): void {
 }
 
 class MediaEngine {
-  /** DSP media element routed through Web Audio API (10-band EQ + Analyser) — plays BOTH MP3 & MP4 */
+  /** DSP media element routed through Web Audio API (10-band EQ + Analyser, requires CORS for remote URLs) */
   private readonly dspMedia: HTMLVideoElement;
-  /** Direct native OS media element (never hijacked by AudioContext — rock-solid on lock screen) */
+  /** Direct native OS media element (no crossOrigin restriction — plays non-CORS URLs & lock-screen audio) */
   private readonly directMedia: HTMLVideoElement;
 
   /** Offscreen host keeps unmounted video elements alive for uninterrupted background audio */
@@ -89,6 +92,9 @@ class MediaEngine {
   private hostStack: HTMLElement[] = [];
 
   private backgroundSafeMode = false;
+  /** Automatically enabled per-track when a remote URL lacks CORS headers */
+  private forceDirectForCurrentSrc = false;
+  private hasRetriedNoCors = false;
   private isSwitchingMode = false;
   private switchToken = 0;
 
@@ -100,7 +106,8 @@ class MediaEngine {
   private fadeGain: GainNode | null = null;
   private masterGain: GainNode | null = null;
 
-  private currentUrl: string | null = null;
+  private currentObjectUrl: string | null = null;
+  private currentSrc: string | null = null;
   private currentPoster = '';
   private pendingSeek: number | null = null;
   private volume = 0.82;
@@ -117,16 +124,16 @@ class MediaEngine {
   };
 
   constructor() {
-    this.dspMedia = createConfiguredMedia();
-    this.directMedia = createConfiguredMedia();
+    this.dspMedia = createConfiguredMedia(true);
+    this.directMedia = createConfiguredMedia(false);
 
     const wire = (el: HTMLVideoElement, isDirect: boolean) => {
       el.addEventListener('timeupdate', () => {
-        if (this.backgroundSafeMode !== isDirect || this.isSwitchingMode) return;
+        if (this.isUsingDirect() !== isDirect || this.isSwitchingMode) return;
         this.handlers?.onTimeUpdate(el.currentTime || 0);
       });
       el.addEventListener('loadedmetadata', () => {
-        if (this.backgroundSafeMode !== isDirect || this.isSwitchingMode) return;
+        if (this.isUsingDirect() !== isDirect || this.isSwitchingMode) return;
         el.defaultPlaybackRate = this.playbackRate;
         el.playbackRate = this.playbackRate;
 
@@ -137,32 +144,62 @@ class MediaEngine {
           this.handlers?.onTimeUpdate(target);
         }
 
-        if (Number.isFinite(el.duration) && el.duration > 0) {
-          this.handlers?.onLoadedMetadata(el.duration);
+        const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+        const vw = el.videoWidth > 0 ? el.videoWidth : undefined;
+        const vh = el.videoHeight > 0 ? el.videoHeight : undefined;
+        if (dur > 0 || vw || vh) {
+          this.handlers?.onLoadedMetadata(dur, vw, vh);
           this.syncMediaPosition();
         }
       });
+      el.addEventListener('waiting', () => {
+        if (this.isUsingDirect() !== isDirect || this.isSwitchingMode) return;
+        this.handlers?.onBufferingChange?.(true);
+      });
+      el.addEventListener('playing', () => {
+        if (this.isUsingDirect() !== isDirect || this.isSwitchingMode) return;
+        this.handlers?.onBufferingChange?.(false);
+      });
+      el.addEventListener('canplay', () => {
+        if (this.isUsingDirect() !== isDirect || this.isSwitchingMode) return;
+        this.handlers?.onBufferingChange?.(false);
+      });
       el.addEventListener('play', () => {
-        if (this.backgroundSafeMode !== isDirect || this.isSwitchingMode) return;
+        if (this.isUsingDirect() !== isDirect || this.isSwitchingMode) return;
         this.updateMediaPlaybackState('playing');
         this.syncMediaPosition();
         this.handlers?.onPlay();
       });
       el.addEventListener('pause', () => {
-        if (this.backgroundSafeMode !== isDirect || this.isSwitchingMode) return;
+        if (this.isUsingDirect() !== isDirect || this.isSwitchingMode) return;
+        this.handlers?.onBufferingChange?.(false);
         this.updateMediaPlaybackState('paused');
         this.handlers?.onPause();
       });
       el.addEventListener('ended', () => {
-        if (this.backgroundSafeMode !== isDirect || this.isSwitchingMode) return;
+        if (this.isUsingDirect() !== isDirect || this.isSwitchingMode) return;
+        this.handlers?.onBufferingChange?.(false);
         this.handlers?.onEnded();
       });
       el.addEventListener('error', () => {
-        if (this.backgroundSafeMode !== isDirect || this.isSwitchingMode) return;
-        if (!this.currentUrl || !el.getAttribute('src')) return;
+        if (this.isUsingDirect() !== isDirect || this.isSwitchingMode) return;
+        if (!this.currentSrc || !el.getAttribute('src')) return;
+
+        // If DSP element hit a CORS block on an external URL, seamlessly switch to no-CORS directMedia
+        if (!isDirect && /^https?:\/\//i.test(this.currentSrc) && !this.hasRetriedNoCors) {
+          this.fallbackToDirectNoCors();
+          return;
+        }
+
+        this.handlers?.onBufferingChange?.(false);
         this.updateMediaPlaybackState('paused');
         this.handlers?.onPause();
-        this.handlers?.onError?.('Format media tidak didukung oleh browser ini atau file rusak.');
+        const isRemote = /^https?:\/\//i.test(this.currentSrc);
+        this.handlers?.onError?.(
+          isRemote
+            ? 'Gagal memutar stream online. Pastikan link aktif, file dibagikan publik, & API Key Google Drive valid.'
+            : 'Format media tidak didukung oleh browser ini atau file rusak.'
+        );
       });
     };
 
@@ -171,7 +208,7 @@ class MediaEngine {
 
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', () => {
-        if (!this.backgroundSafeMode && this.ctx && !this.dspMedia.paused) {
+        if (!this.isUsingDirect() && this.ctx && !this.dspMedia.paused) {
           if (this.ctx.state !== 'running') {
             void this.ctx.resume().catch(() => {});
           }
@@ -181,6 +218,26 @@ class MediaEngine {
         }
       });
     }
+  }
+
+  public isUsingDirect(): boolean {
+    return this.backgroundSafeMode || this.forceDirectForCurrentSrc;
+  }
+
+  private fallbackToDirectNoCors(): void {
+    if (!this.currentSrc) return;
+    this.hasRetriedNoCors = true;
+    this.forceDirectForCurrentSrc = true;
+    const src = this.currentSrc;
+    clearMediaElement(this.dspMedia);
+
+    this.applyDirectVolume();
+    this.directMedia.poster = this.currentPoster;
+    this.directMedia.defaultPlaybackRate = this.playbackRate;
+    this.directMedia.src = src;
+    this.directMedia.load();
+    this.directMedia.playbackRate = this.playbackRate;
+    this.syncDomMount();
   }
 
   private ensureParkingHost(): HTMLDivElement | null {
@@ -199,7 +256,7 @@ class MediaEngine {
   private syncDomMount(): void {
     const parking = this.ensureParkingHost();
     const active = this.audio;
-    const inactive = this.backgroundSafeMode ? this.dspMedia : this.directMedia;
+    const inactive = this.isUsingDirect() ? this.dspMedia : this.directMedia;
 
     if (parking && inactive.parentElement !== parking) {
       parking.appendChild(inactive);
@@ -209,7 +266,7 @@ class MediaEngine {
     const targetParent = topHost && document.contains(topHost) ? topHost : parking;
     if (!targetParent || active.parentElement === targetParent) return;
 
-    const wasPlaying = !active.paused && Boolean(this.currentUrl);
+    const wasPlaying = !active.paused && Boolean(this.currentSrc);
     reparentElement(targetParent, active);
     if (wasPlaying && active.paused) {
       void active.play().catch(() => {});
@@ -267,7 +324,7 @@ class MediaEngine {
   }
 
   public get audio(): HTMLVideoElement {
-    return this.backgroundSafeMode ? this.directMedia : this.dspMedia;
+    return this.isUsingDirect() ? this.directMedia : this.dspMedia;
   }
 
   public isBackgroundSafeMode(): boolean {
@@ -275,7 +332,7 @@ class MediaEngine {
   }
 
   public hasLoadedSource(): boolean {
-    return Boolean(this.currentUrl);
+    return Boolean(this.currentSrc);
   }
 
   public hasDspGraph(): boolean {
@@ -323,7 +380,7 @@ class MediaEngine {
   }
 
   public ensureGraph(): void {
-    if (this.backgroundSafeMode) return;
+    if (this.isUsingDirect()) return;
 
     if (this.ctx && this.source) {
       if (this.ctx.state !== 'running') {
@@ -378,7 +435,7 @@ class MediaEngine {
     this.dspMedia.muted = false;
 
     ctx.onstatechange = () => {
-      if (!this.backgroundSafeMode && !this.dspMedia.paused && ctx.state !== 'running') {
+      if (!this.isUsingDirect() && !this.dspMedia.paused && ctx.state !== 'running') {
         void ctx.resume().catch(() => {});
       }
     };
@@ -407,9 +464,15 @@ class MediaEngine {
   public async setBackgroundSafeMode(enabled: boolean): Promise<void> {
     if (this.backgroundSafeMode === enabled) return;
 
+    // If current source already forced directMedia (no-CORS URL), just update flag cleanly
+    if (this.forceDirectForCurrentSrc) {
+      this.backgroundSafeMode = enabled;
+      return;
+    }
+
     const token = ++this.switchToken;
     const prevEl = this.audio;
-    const wasPlaying = !prevEl.paused && Boolean(this.currentUrl);
+    const wasPlaying = !prevEl.paused && Boolean(this.currentSrc);
     const resumeTime = prevEl.currentTime || 0;
 
     this.isSwitchingMode = true;
@@ -423,8 +486,8 @@ class MediaEngine {
       nextEl.defaultPlaybackRate = this.playbackRate;
       nextEl.playbackRate = this.playbackRate;
 
-      if (this.currentUrl) {
-        const targetUrl = this.currentUrl;
+      if (this.currentSrc) {
+        const targetUrl = this.currentSrc;
         nextEl.poster = this.currentPoster;
         nextEl.src = targetUrl;
         nextEl.load();
@@ -444,7 +507,7 @@ class MediaEngine {
           nextEl.addEventListener('error', done);
         });
 
-        if (token !== this.switchToken || this.currentUrl !== targetUrl) return;
+        if (token !== this.switchToken || this.currentSrc !== targetUrl) return;
 
         nextEl.defaultPlaybackRate = this.playbackRate;
         nextEl.playbackRate = this.playbackRate;
@@ -461,7 +524,7 @@ class MediaEngine {
       if (token === this.switchToken) {
         this.isSwitchingMode = false;
         const active = this.audio;
-        if (this.currentUrl) {
+        if (this.currentSrc) {
           if (!active.paused) {
             this.updateMediaPlaybackState('playing');
             this.handlers?.onPlay();
@@ -475,22 +538,61 @@ class MediaEngine {
     }
   }
 
+  private revokeCurrentObjectUrl(): void {
+    if (this.currentObjectUrl) {
+      URL.revokeObjectURL(this.currentObjectUrl);
+      this.currentObjectUrl = null;
+    }
+  }
+
   public loadBlob(blob: Blob, poster?: string): void {
     this.pendingSeek = null;
-    const inactive = this.backgroundSafeMode ? this.dspMedia : this.directMedia;
+    this.forceDirectForCurrentSrc = false;
+    this.hasRetriedNoCors = false;
+    this.handlers?.onBufferingChange?.(false);
+
+    const inactive = this.isUsingDirect() ? this.dspMedia : this.directMedia;
     clearMediaElement(inactive);
     this.audio.pause();
 
-    if (this.currentUrl) {
-      URL.revokeObjectURL(this.currentUrl);
-    }
-    this.currentUrl = URL.createObjectURL(blob);
+    this.revokeCurrentObjectUrl();
+    const objectUrl = URL.createObjectURL(blob);
+    this.currentObjectUrl = objectUrl;
+    this.currentSrc = objectUrl;
     this.currentPoster = poster || '';
 
     const active = this.audio;
     active.poster = this.currentPoster;
     active.defaultPlaybackRate = this.playbackRate;
-    active.src = this.currentUrl;
+    active.src = objectUrl;
+    active.load();
+    active.playbackRate = this.playbackRate;
+
+    this.syncDomMount();
+    this.resetFade();
+  }
+
+  public loadUrl(
+    url: string,
+    poster?: string,
+    options?: { preferDirectNoCors?: boolean }
+  ): void {
+    this.pendingSeek = null;
+    this.forceDirectForCurrentSrc = Boolean(options?.preferDirectNoCors);
+    this.hasRetriedNoCors = Boolean(options?.preferDirectNoCors);
+    this.handlers?.onBufferingChange?.(true);
+
+    clearMediaElement(this.dspMedia);
+    clearMediaElement(this.directMedia);
+    this.revokeCurrentObjectUrl();
+
+    this.currentSrc = url;
+    this.currentPoster = poster || '';
+
+    const active = this.audio;
+    active.poster = this.currentPoster;
+    active.defaultPlaybackRate = this.playbackRate;
+    active.src = url;
     active.load();
     active.playbackRate = this.playbackRate;
 
@@ -501,10 +603,11 @@ class MediaEngine {
   public clear(): void {
     this.pendingSeek = null;
     this.currentPoster = '';
-    if (this.currentUrl) {
-      URL.revokeObjectURL(this.currentUrl);
-      this.currentUrl = null;
-    }
+    this.currentSrc = null;
+    this.forceDirectForCurrentSrc = false;
+    this.hasRetriedNoCors = false;
+    this.handlers?.onBufferingChange?.(false);
+    this.revokeCurrentObjectUrl();
     clearMediaElement(this.dspMedia);
     clearMediaElement(this.directMedia);
     this.resetFade();
@@ -512,8 +615,8 @@ class MediaEngine {
   }
 
   public async play(): Promise<void> {
-    if (!this.currentUrl) return;
-    if (!this.backgroundSafeMode) {
+    if (!this.currentSrc) return;
+    if (!this.isUsingDirect()) {
       this.ensureGraph();
       if (this.ctx && this.ctx.state !== 'running') {
         await this.ctx.resume().catch(() => {});
@@ -521,10 +624,31 @@ class MediaEngine {
     } else {
       this.applyDirectVolume();
     }
-    this.audio.defaultPlaybackRate = this.playbackRate;
-    this.audio.playbackRate = this.playbackRate;
+
+    const target = this.audio;
+    target.defaultPlaybackRate = this.playbackRate;
+    target.playbackRate = this.playbackRate;
     this.syncDomMount();
-    await this.audio.play();
+
+    try {
+      await target.play();
+    } catch (err) {
+      // Automatic no-CORS fallback for remote URLs if dspMedia rejected due to CORS headers
+      if (
+        target === this.dspMedia &&
+        this.currentSrc &&
+        /^https?:\/\//i.test(this.currentSrc)
+      ) {
+        if (!this.hasRetriedNoCors) {
+          this.fallbackToDirectNoCors();
+        }
+        this.applyDirectVolume();
+        await this.directMedia.play();
+      } else {
+        throw err;
+      }
+    }
+
     this.updateMediaPlaybackState('playing');
     this.syncMediaPosition();
   }
@@ -617,7 +741,7 @@ class MediaEngine {
   }
 
   public getAnalyser(): AnalyserNode | null {
-    return this.backgroundSafeMode ? null : this.analyser;
+    return this.isUsingDirect() ? null : this.analyser;
   }
 }
 

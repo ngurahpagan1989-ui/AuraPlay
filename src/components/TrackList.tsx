@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Cloud,
+  Download,
   FileText,
   FolderOpen,
   GripVertical,
@@ -7,6 +9,7 @@ import {
   ListEnd,
   ListPlus,
   ListStart,
+  Loader2,
   MoreHorizontal,
   Music2,
   Pause,
@@ -33,6 +36,7 @@ interface TrackListProps {
   showImportCtas?: boolean;
   showDemoCta?: boolean;
   isSearchActive?: boolean;
+  downloadingTrackId?: string | null;
   onClearSearch?: () => void;
   onPlayTrack: (track: Track) => void;
   onTogglePlayPause: () => void;
@@ -43,9 +47,12 @@ interface TrackListProps {
   onRemoveFromPlaylist?: (playlistId: string, trackId: string) => void;
   onReorderTracks?: (fromIdx: number, toIdx: number) => void;
   onOpenLyricsForTrack: (track: Track) => void;
+  onSaveTrackOffline?: (track: Track) => void;
+  onRemoveTrackOffline?: (track: Track) => void;
   onDeleteTrack: (trackId: string) => void;
   onPickFiles: () => void;
   onPickFolder: () => void;
+  onOpenCloud?: () => void;
   onLoadDemo: () => void;
 }
 
@@ -62,6 +69,7 @@ export const TrackList: React.FC<TrackListProps> = ({
   showImportCtas = false,
   showDemoCta = false,
   isSearchActive = false,
+  downloadingTrackId = null,
   onClearSearch,
   onPlayTrack,
   onTogglePlayPause,
@@ -72,9 +80,12 @@ export const TrackList: React.FC<TrackListProps> = ({
   onRemoveFromPlaylist,
   onReorderTracks,
   onOpenLyricsForTrack,
+  onSaveTrackOffline,
+  onRemoveTrackOffline,
   onDeleteTrack,
   onPickFiles,
   onPickFolder,
+  onOpenCloud,
   onLoadDemo,
 }) => {
   const [dragIdx, setDragIdx] = useState<number | null>(null);
@@ -153,6 +164,11 @@ export const TrackList: React.FC<TrackListProps> = ({
             <button className="glass-btn glass-btn-accent" onClick={onPickFiles}>
               <Upload size={15} /> Pilih File MP3 / MP4
             </button>
+            {onOpenCloud && (
+              <button className="glass-btn" onClick={onOpenCloud}>
+                <Cloud size={15} style={{ color: 'var(--accent-secondary)' }} /> Google Drive / URL
+              </button>
+            )}
             <button className="glass-btn" onClick={onPickFolder}>
               <FolderOpen size={15} /> Pilih Folder
             </button>
@@ -248,6 +264,21 @@ export const TrackList: React.FC<TrackListProps> = ({
                     {track.mediaType === 'video' && (
                       <span className="mp4-tag" title="Video MP4">
                         MP4
+                      </span>
+                    )}
+                    {track.sourceType === 'gdrive' && (
+                      <span className="cloud-tag" title="Streaming dari Google Drive">
+                        DRIVE
+                      </span>
+                    )}
+                    {track.sourceType === 'url' && (
+                      <span className="cloud-tag" title="Streaming dari URL Online">
+                        ONLINE
+                      </span>
+                    )}
+                    {track.isOfflineCached && (
+                      <span className="offline-tag" title="Tersimpan offline di perangkat">
+                        OFFLINE
                       </span>
                     )}
                     {track.lyrics && track.lyrics.trim().length > 0 && (
@@ -350,6 +381,39 @@ export const TrackList: React.FC<TrackListProps> = ({
           >
             <FileText size={14} /> Lihat / Edit Lirik (.lrc)
           </button>
+
+          {(menuState.track.sourceType === 'gdrive' || menuState.track.sourceType === 'url') && (
+            <>
+              {!menuState.track.isOfflineCached && onSaveTrackOffline && (
+                <button
+                  className="context-menu-item"
+                  disabled={downloadingTrackId === menuState.track.id}
+                  onClick={() => {
+                    onSaveTrackOffline(menuState.track);
+                    setMenuState(null);
+                  }}
+                >
+                  {downloadingTrackId === menuState.track.id ? (
+                    <Loader2 size={14} className="spin-anim" />
+                  ) : (
+                    <Download size={14} />
+                  )}
+                  Simpan Offline ke Perangkat
+                </button>
+              )}
+              {menuState.track.isOfflineCached && onRemoveTrackOffline && (
+                <button
+                  className="context-menu-item"
+                  onClick={() => {
+                    onRemoveTrackOffline(menuState.track);
+                    setMenuState(null);
+                  }}
+                >
+                  <Cloud size={14} /> Hapus Unduhan Offline
+                </button>
+              )}
+            </>
+          )}
 
           {playlists.length > 0 && (
             <>

@@ -63,6 +63,9 @@ interface FullscreenPlayerProps {
   onReorderPriority: (from: number, to: number) => void;
   onClearPriority: () => void;
   onPickFiles: () => void;
+  downloadingTrackId?: string | null;
+  onSaveTrackOffline?: (track: Track) => void;
+  onRemoveTrackOffline?: (track: Track) => void;
 }
 
 export const FullscreenPlayer: React.FC<FullscreenPlayerProps> = ({
@@ -101,6 +104,9 @@ export const FullscreenPlayer: React.FC<FullscreenPlayerProps> = ({
   onReorderPriority,
   onClearPriority,
   onPickFiles,
+  downloadingTrackId = null,
+  onSaveTrackOffline,
+  onRemoveTrackOffline,
 }) => {
   const [rightTab, setRightTab] = useState<'upnext' | 'lyrics' | 'info'>('upnext');
   const safeDur = duration > 0 ? duration : track?.duration || 0;
@@ -355,7 +361,10 @@ export const FullscreenPlayer: React.FC<FullscreenPlayerProps> = ({
               <MediaInfoPanel
                 currentTrack={track}
                 allTracks={allTracks}
+                downloadingTrackId={downloadingTrackId}
                 onPlayTrack={onPlayTrack}
+                onSaveTrackOffline={onSaveTrackOffline}
+                onRemoveTrackOffline={onRemoveTrackOffline}
               />
             )}
           </div>

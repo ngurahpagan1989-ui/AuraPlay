@@ -16,6 +16,7 @@ const SHORTCUTS = [
   { key: 'L', label: 'Buka / Tutup Lirik' },
   { key: 'Q', label: 'Buka / Tutup Antrean' },
   { key: 'E', label: 'Buka Equalizer' },
+  { key: 'G', label: 'Google Drive & Link Online' },
   { key: 'T', label: 'Buka Sleep Timer' },
   { key: 'F', label: 'Layar Penuh YouTube Music' },
   { key: 'V', label: 'Ganti Mode Lagu / Video' },

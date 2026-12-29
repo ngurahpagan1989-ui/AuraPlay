@@ -1,4 +1,4 @@
-import type { AppSettings, Playlist, Track } from '../types';
+import type { AppSettings, DriveFolderSource, Playlist, Track } from '../types';
 
 const DB_NAME = 'AuraPlayMP3DB';
 const DB_VERSION = 1;
@@ -34,6 +34,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
   favoriteIds: [],
   recentIds: [],
+  googleDriveApiKey: '',
+  driveFolders: [],
 };
 
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -114,6 +116,38 @@ export async function updateTrackMeta(track: Track): Promise<void> {
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
+}
+
+export async function saveTracksMetaBatch(tracks: Track[]): Promise<void> {
+  if (tracks.length === 0) return;
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(TRACKS_STORE, 'readwrite');
+    const store = tx.objectStore(TRACKS_STORE);
+    for (const track of tracks) {
+      store.put(track);
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function saveTrackOfflineBlob(track: Track, blob: Blob): Promise<void> {
+  const updated: Track = { ...track, isOfflineCached: true, fileSize: blob.size || track.fileSize };
+  return saveTrack(updated, blob);
+}
+
+export async function deleteTrackBlobOnly(track: Track): Promise<Track> {
+  const updated: Track = { ...track, isOfflineCached: false };
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction([TRACKS_STORE, BLOBS_STORE], 'readwrite');
+    tx.objectStore(TRACKS_STORE).put(updated);
+    tx.objectStore(BLOBS_STORE).delete(track.id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  return updated;
 }
 
 export async function getTrackBlob(id: string): Promise<Blob | null> {
@@ -254,6 +288,19 @@ export function loadSettings(): AppSettings {
         : [],
       recentIds: Array.isArray(parsed.recentIds)
         ? parsed.recentIds.filter((id): id is string => typeof id === 'string')
+        : [],
+      googleDriveApiKey:
+        typeof parsed.googleDriveApiKey === 'string' ? parsed.googleDriveApiKey.trim() : '',
+      driveFolders: Array.isArray(parsed.driveFolders)
+        ? parsed.driveFolders.filter(
+            (f): f is DriveFolderSource =>
+              Boolean(
+                f &&
+                  typeof f === 'object' &&
+                  typeof f.id === 'string' &&
+                  typeof f.name === 'string'
+              )
+          )
         : [],
     };
   } catch {

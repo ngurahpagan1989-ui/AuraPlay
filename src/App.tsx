@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Cloud,
   Film,
   Info,
   Keyboard,
@@ -18,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { audioEngine } from './audio/audioEngine';
+import { CloudDriveModal } from './components/CloudDriveModal';
 import { CoverArt } from './components/CoverArt';
 import { EqualizerModal } from './components/EqualizerModal';
 import { FullscreenPlayer } from './components/FullscreenPlayer';
@@ -35,6 +37,7 @@ import { VideoSurface } from './components/VideoSurface';
 import { Visualizer } from './components/Visualizer';
 import type {
   AppSettings,
+  DriveFolderSource,
   EqState,
   MediaFilter,
   MediaViewMode,
@@ -48,10 +51,18 @@ import type {
 } from './types';
 import { DEFAULT_PALETTE } from './utils/colorExtract';
 import { generateDemoTracks } from './utils/demoTracks';
+import {
+  buildGoogleDriveApiStreamUrl,
+  buildGoogleDriveFallbackUrl,
+  createDirectUrlTrack,
+  downloadRemoteTrackBlob,
+  fetchGoogleDriveItems,
+} from './utils/googleDrive';
 import { formatTime } from './utils/lrcParser';
 import { extractTrackMetadata, isLrcFile, isMediaFile, stripExtension } from './utils/metadata';
 import {
   deletePlaylistFromDb,
+  deleteTrackBlobOnly,
   deleteTrackFromDb,
   getAllPlaylists,
   getAllTracks,
@@ -60,6 +71,8 @@ import {
   savePlaylist,
   saveSettings,
   saveTrack,
+  saveTrackOfflineBlob,
+  saveTracksMetaBatch,
   updateTrackMeta,
 } from './utils/storage';
 
@@ -174,8 +187,15 @@ export const App: React.FC = () => {
   const [showSleepTimer, setShowSleepTimer] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showInstall, setShowInstall] = useState(false);
+  const [showCloud, setShowCloud] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [miniMode, setMiniMode] = useState(false);
+
+  // Cloud / Google Drive & Buffering state
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<string | null>(null);
+  const [downloadingTrackId, setDownloadingTrackId] = useState<string | null>(null);
+  const [isBuffering, setIsBuffering] = useState(false);
 
   // PWA Install State
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
@@ -376,6 +396,38 @@ export const App: React.FC = () => {
     };
   }, [showToast]);
 
+  // Prepare local Blob or Online Stream (Google Drive API v3 / Direct URL) in MediaEngine
+  const prepareTrackSource = useCallback(
+    async (track: Track): Promise<boolean> => {
+      const blob = await getTrackBlob(track.id);
+      if (blob) {
+        audioEngine.loadBlob(blob, track.coverArt);
+        return true;
+      }
+
+      if (track.sourceType === 'gdrive' && track.driveFileId) {
+        const apiKey = latestRef.current.settings.googleDriveApiKey.trim();
+        if (apiKey) {
+          const streamUrl = buildGoogleDriveApiStreamUrl(track.driveFileId, apiKey);
+          audioEngine.loadUrl(streamUrl, track.coverArt, { preferDirectNoCors: false });
+        } else {
+          const fallbackUrl = buildGoogleDriveFallbackUrl(track.driveFileId);
+          audioEngine.loadUrl(fallbackUrl, track.coverArt, { preferDirectNoCors: true });
+        }
+        return true;
+      }
+
+      if (track.remoteUrl) {
+        audioEngine.loadUrl(track.remoteUrl, track.coverArt, { preferDirectNoCors: false });
+        return true;
+      }
+
+      showToast(`Sumber media untuk "${track.title}" tidak ditemukan.`);
+      return false;
+    },
+    [showToast]
+  );
+
   // Core Play Track Routine
   const loadAndPlayTrack = useCallback(
     async (
@@ -384,11 +436,8 @@ export const App: React.FC = () => {
       autoPlay = true,
       options?: { recordHistory?: boolean }
     ) => {
-      const blob = await getTrackBlob(track.id);
-      if (!blob) {
-        showToast(`File media untuk "${track.title}" tidak ditemukan.`);
-        return;
-      }
+      const ready = await prepareTrackSource(track);
+      if (!ready) return;
 
       const prevId = latestRef.current.currentTrack?.id;
       if (options?.recordHistory !== false && prevId && prevId !== track.id) {
@@ -401,7 +450,6 @@ export const App: React.FC = () => {
         setPlaybackOrderIds(contextIds);
       }
 
-      audioEngine.loadBlob(blob, track.coverArt);
       audioEngine.setPlaybackRate(settings.playbackRate);
       setCurrentTime(0);
       setDuration(track.duration || 0);
@@ -424,7 +472,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [settings.playbackRate, showToast]
+    [prepareTrackSource, settings.playbackRate]
   );
 
   // Refs for stable audio event listeners
@@ -599,11 +647,26 @@ export const App: React.FC = () => {
   useEffect(() => {
     return audioEngine.subscribe({
       onTimeUpdate: (time) => setCurrentTime(time),
-      onLoadedMetadata: (dur) => {
-        setDuration(dur);
+      onLoadedMetadata: (dur, vw, vh) => {
+        if (dur > 0) setDuration(dur);
         const cur = latestRef.current.currentTrack;
-        if (cur && (!cur.duration || cur.duration <= 0) && dur > 0) {
-          const healed: Track = { ...cur, duration: dur };
+        if (!cur) return;
+
+        const needsDuration = (!cur.duration || cur.duration <= 0) && dur > 0;
+        const needsVideoDims = Boolean(
+          vw && vh && (!cur.videoWidth || !cur.videoHeight || cur.mediaType !== 'video')
+        );
+        if (needsDuration || needsVideoDims) {
+          const healed: Track = {
+            ...cur,
+            duration: needsDuration ? dur : cur.duration,
+            mediaType: vw && vh ? 'video' : cur.mediaType,
+            videoWidth: vw || cur.videoWidth,
+            videoHeight: vh || cur.videoHeight,
+          };
+          if (vw && vh && cur.mediaType !== 'video') {
+            setMediaViewMode('video');
+          }
           setTracks((prev) => prev.map((t) => (t.id === cur.id ? healed : t)));
           void updateTrackMeta(healed).catch(() => {});
         }
@@ -614,6 +677,7 @@ export const App: React.FC = () => {
         void playNextTrack(true);
       },
       onError: (msg) => showToast(msg),
+      onBufferingChange: (buf) => setIsBuffering(buf),
     });
   }, [playNextTrack, showToast]);
 
@@ -948,7 +1012,8 @@ export const App: React.FC = () => {
         Boolean(target?.isContentEditable);
 
       if (e.key === 'Escape') {
-        if (showEq) setShowEq(false);
+        if (showCloud && !cloudSyncing) setShowCloud(false);
+        else if (showEq) setShowEq(false);
         else if (showSleepTimer) setShowSleepTimer(false);
         else if (showShortcuts) setShowShortcuts(false);
         else if (showInstall) setShowInstall(false);
@@ -1013,6 +1078,8 @@ export const App: React.FC = () => {
         setSidePanel((p) => (p === 'queue' ? 'none' : 'queue'));
       } else if (e.key.toLowerCase() === 'e') {
         setShowEq((v) => !v);
+      } else if (e.key.toLowerCase() === 'g') {
+        setShowCloud((v) => !v);
       } else if (e.key.toLowerCase() === 't') {
         setShowSleepTimer((v) => !v);
       } else if (e.key.toLowerCase() === 'f') {
@@ -1032,6 +1099,8 @@ export const App: React.FC = () => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    showCloud,
+    cloudSyncing,
     showEq,
     showSleepTimer,
     showShortcuts,
@@ -1043,6 +1112,227 @@ export const App: React.FC = () => {
     playNextTrack,
     playPrevTrack,
   ]);
+
+  // Google Drive & Direct URL Cloud Handlers
+  const mergeAndSaveCloudTracks = useCallback(
+    async (incoming: Track[], folder?: DriveFolderSource, pruneMissingInFolder = false) => {
+      const existingTracks = await getAllTracks();
+      const existingMap = new Map(existingTracks.map((t) => [t.id, t]));
+
+      const merged: Track[] = incoming.map((t) => {
+        const prev = existingMap.get(t.id);
+        if (!prev) return t;
+        return {
+          ...t,
+          duration: prev.duration > 0 ? prev.duration : t.duration,
+          coverArt: prev.coverArt || t.coverArt,
+          palette: prev.coverArt && prev.palette ? prev.palette : t.palette,
+          lyrics: prev.lyrics || t.lyrics,
+          videoWidth: prev.videoWidth || t.videoWidth,
+          videoHeight: prev.videoHeight || t.videoHeight,
+          isOfflineCached: prev.isOfflineCached,
+          addedAt: prev.addedAt || t.addedAt,
+        };
+      });
+
+      if (pruneMissingInFolder && folder) {
+        const incomingSet = new Set(incoming.map((t) => t.id));
+        const removedFromDrive = existingTracks.filter(
+          (t) =>
+            t.driveFolderId === folder.id &&
+            !incomingSet.has(t.id) &&
+            !t.isOfflineCached
+        );
+        for (const rem of removedFromDrive) {
+          await deleteTrackFromDb(rem.id);
+        }
+      }
+
+      await saveTracksMetaBatch(merged);
+
+      if (folder) {
+        setSettings((prev) => {
+          const others = prev.driveFolders.filter((f) => f.id !== folder.id);
+          return { ...prev, driveFolders: [folder, ...others] };
+        });
+      }
+
+      const refreshed = await getAllTracks();
+      setTracks(refreshed);
+      setPlaybackOrderIds((prev) =>
+        prev.length === 0 ||
+        latestRef.current.activeView === 'library' ||
+        latestRef.current.activeView === 'cloud'
+          ? refreshed.map((t) => t.id)
+          : prev
+      );
+      return refreshed;
+    },
+    []
+  );
+
+  const handleImportDriveLink = useCallback(
+    async (link: string, apiKey: string): Promise<boolean> => {
+      setCloudSyncing(true);
+      setCloudSyncStatus('Menghubungkan ke Google Drive...');
+      try {
+        const result = await fetchGoogleDriveItems(link, apiKey, (msg) =>
+          setCloudSyncStatus(msg)
+        );
+        const refreshed = await mergeAndSaveCloudTracks(result.tracks, result.folder, true);
+
+        if (result.kind === 'file' && result.tracks[0]) {
+          const target =
+            refreshed.find((t) => t.id === result.tracks[0].id) || result.tracks[0];
+          await loadAndPlayTrack(target, refreshed.map((t) => t.id), true);
+          showToast(
+            result.usedKeylessFallback
+              ? 'Memutar dari Drive (tambahkan API Key jika gagal atau untuk Equalizer)'
+              : `"${target.title}" siap diputar online dari Google Drive!`
+          );
+          setShowCloud(false);
+        } else if (result.folder) {
+          setActiveView('cloud');
+          if (!latestRef.current.currentTrack && result.tracks[0]) {
+            await loadAndPlayTrack(result.tracks[0], result.tracks.map((t) => t.id), false);
+          }
+          showToast(
+            `Folder "${result.folder.name}" tersinkron (${result.tracks.length} media online)!`
+          );
+          setShowCloud(false);
+        }
+        return true;
+      } finally {
+        setCloudSyncing(false);
+        setCloudSyncStatus(null);
+      }
+    },
+    [mergeAndSaveCloudTracks, loadAndPlayTrack, showToast]
+  );
+
+  const handleResyncDriveFolder = useCallback(
+    async (folder: DriveFolderSource) => {
+      const apiKey = latestRef.current.settings.googleDriveApiKey;
+      const folderUrl = `https://drive.google.com/drive/folders/${folder.id}${
+        folder.resourceKey ? `?resourcekey=${folder.resourceKey}` : ''
+      }`;
+      setCloudSyncing(true);
+      setCloudSyncStatus(`Menyinkronkan ulang "${folder.name}"...`);
+      try {
+        const result = await fetchGoogleDriveItems(folderUrl, apiKey, (msg) =>
+          setCloudSyncStatus(msg)
+        );
+        await mergeAndSaveCloudTracks(result.tracks, result.folder, true);
+        showToast(`Folder "${folder.name}" diperbarui (${result.tracks.length} media)!`);
+      } finally {
+        setCloudSyncing(false);
+        setCloudSyncStatus(null);
+      }
+    },
+    [mergeAndSaveCloudTracks, showToast]
+  );
+
+  const handleRemoveDriveFolder = useCallback(
+    async (folder: DriveFolderSource) => {
+      const toRemove = latestRef.current.tracks.filter(
+        (t) => t.driveFolderId === folder.id && !t.isOfflineCached
+      );
+      const removeIds = new Set(toRemove.map((t) => t.id));
+      for (const id of removeIds) {
+        await deleteTrackFromDb(id);
+      }
+
+      setSettings((prev) => ({
+        ...prev,
+        driveFolders: prev.driveFolders.filter((f) => f.id !== folder.id),
+        favoriteIds: prev.favoriteIds.filter((id) => !removeIds.has(id)),
+        recentIds: prev.recentIds.filter((id) => !removeIds.has(id)),
+      }));
+
+      const refreshed = await getAllTracks();
+      setTracks(refreshed);
+      setPlaybackOrderIds((prev) => prev.filter((id) => !removeIds.has(id)));
+      setPriorityQueueIds((prev) => prev.filter((id) => !removeIds.has(id)));
+
+      if (currentTrackId && removeIds.has(currentTrackId)) {
+        audioEngine.clear();
+        setIsPlaying(false);
+        setCurrentTrackId(null);
+        setCurrentTime(0);
+        setDuration(0);
+      }
+      showToast(`Folder "${folder.name}" dilepas dari pustaka`);
+    },
+    [currentTrackId, showToast]
+  );
+
+  const handleAddDirectUrl = useCallback(
+    async (
+      url: string,
+      title: string,
+      artist: string,
+      forcedType: 'auto' | 'audio' | 'video'
+    ): Promise<boolean> => {
+      const track = createDirectUrlTrack(url, title, artist, forcedType);
+      await updateTrackMeta(track);
+      const refreshed = await getAllTracks();
+      setTracks(refreshed);
+      await loadAndPlayTrack(track, refreshed.map((t) => t.id), true);
+      showToast(`Memutar stream online: "${track.title}"`);
+      return true;
+    },
+    [loadAndPlayTrack, showToast]
+  );
+
+  const handleSaveTrackOffline = useCallback(
+    async (track: Track) => {
+      if (downloadingTrackId) return;
+      setDownloadingTrackId(track.id);
+      showToast(`Mengunduh "${track.title}" untuk pemutaran offline...`);
+      try {
+        const blob = await downloadRemoteTrackBlob(
+          track,
+          latestRef.current.settings.googleDriveApiKey
+        );
+        const fileObj = new File([blob], track.fileName, {
+          type: blob.type || track.mimeType || 'audio/mpeg',
+        });
+        const enriched = await extractTrackMetadata(fileObj, track.lyrics, track.addedAt);
+        const savedTrack: Track = {
+          ...track,
+          duration: enriched.duration || track.duration,
+          coverArt: track.coverArt || enriched.coverArt,
+          palette: track.coverArt && track.palette ? track.palette : enriched.palette,
+          lyrics: track.lyrics || enriched.lyrics,
+          videoWidth: enriched.videoWidth || track.videoWidth,
+          videoHeight: enriched.videoHeight || track.videoHeight,
+          fileSize: blob.size || track.fileSize,
+          isOfflineCached: true,
+        };
+        await saveTrackOfflineBlob(savedTrack, blob);
+        setTracks((prev) => prev.map((t) => (t.id === track.id ? savedTrack : t)));
+        showToast(`"${track.title}" berhasil disimpan untuk offline!`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Gagal menyimpan file secara offline.');
+      } finally {
+        setDownloadingTrackId(null);
+      }
+    },
+    [downloadingTrackId, showToast]
+  );
+
+  const handleRemoveTrackOffline = useCallback(
+    async (track: Track) => {
+      try {
+        const updated = await deleteTrackBlobOnly(track);
+        setTracks((prev) => prev.map((t) => (t.id === track.id ? updated : t)));
+        showToast(`File offline dihapus — "${track.title}" tetap bisa diputar online.`);
+      } catch {
+        showToast('Gagal menghapus file offline.');
+      }
+    },
+    [showToast]
+  );
 
   // Playlist CRUD
   const handleCreatePlaylist = async (name: string) => {
@@ -1209,10 +1499,19 @@ export const App: React.FC = () => {
     [tracks]
   );
 
+  const cloudTracksCount = useMemo(
+    () => tracks.filter((t) => t.sourceType === 'gdrive' || t.sourceType === 'url').length,
+    [tracks]
+  );
+
   const displayedTracks = useMemo(() => {
     let base: Track[] = [];
     if (activeView === 'library') {
       base = [...tracks];
+      if (mediaFilter === 'audio') base = base.filter((t) => t.mediaType !== 'video');
+      else if (mediaFilter === 'video') base = base.filter((t) => t.mediaType === 'video');
+    } else if (activeView === 'cloud') {
+      base = tracks.filter((t) => t.sourceType === 'gdrive' || t.sourceType === 'url');
       if (mediaFilter === 'audio') base = base.filter((t) => t.mediaType !== 'video');
       else if (mediaFilter === 'video') base = base.filter((t) => t.mediaType === 'video');
     } else if (activeView === 'videos') {
@@ -1244,7 +1543,12 @@ export const App: React.FC = () => {
     }
 
     // Preserve manual order for playlists, queue, and recent
-    if (activeView === 'library' || activeView === 'videos' || activeView === 'favorites') {
+    if (
+      activeView === 'library' ||
+      activeView === 'cloud' ||
+      activeView === 'videos' ||
+      activeView === 'favorites'
+    ) {
       base.sort((a, b) => {
         if (sortBy === 'title') return a.title.localeCompare(b.title);
         if (sortBy === 'artist') return a.artist.localeCompare(b.artist);
@@ -1271,11 +1575,19 @@ export const App: React.FC = () => {
   const viewMeta = useMemo(() => {
     if (activeView === 'library')
       return {
-        title: 'Semua Media (MP3 & MP4)',
-        sub: `${displayedTracks.length} item di pustaka lokal (tersimpan otomatis di perangkat)`,
+        title: 'Semua Media (Lokal & Cloud)',
+        sub: `${displayedTracks.length} item di pustaka (file lokal & streaming Google Drive / URL)`,
         emptyTitle: 'Pustaka Musik & Video Kosong',
         emptySub:
-          'Seret & lepas file MP3, MP4 (video musik), WAV, FLAC, atau lirik .lrc ke jendela ini, atau coba 3 lagu demo bawaan.',
+          'Pilih file MP3/MP4 lokal, hubungkan Folder Google Drive untuk streaming online, atau coba 3 lagu demo.',
+      };
+    if (activeView === 'cloud')
+      return {
+        title: 'Google Drive & Streaming Online',
+        sub: `${displayedTracks.length} media online • Streaming langsung hemat memori & bisa disimpan offline`,
+        emptyTitle: 'Belum Ada Lagu Google Drive / Online',
+        emptySub:
+          'Hubungkan Folder atau File Google Drive maupun link URL langsung untuk memutar koleksi musik & video MP4 secara online.',
       };
     if (activeView === 'videos')
       return {
@@ -1333,9 +1645,8 @@ export const App: React.FC = () => {
     if (!audioEngine.hasLoadedSource()) {
       setCurrentTime(time);
       void (async () => {
-        const blob = await getTrackBlob(currentTrack.id);
-        if (!blob) return;
-        audioEngine.loadBlob(blob, currentTrack.coverArt);
+        const ready = await prepareTrackSource(currentTrack);
+        if (!ready) return;
         audioEngine.setPlaybackRate(settings.playbackRate);
         const clamped = audioEngine.seek(time);
         setCurrentTime(clamped);
@@ -1459,6 +1770,7 @@ export const App: React.FC = () => {
               activeView={activeView}
               onSelectView={setActiveView}
               totalTracks={tracks.length}
+              cloudCount={cloudTracksCount}
               videoCount={videoTracksCount}
               favoriteCount={settings.favoriteIds.filter((id) => trackMap.has(id)).length}
               recentCount={settings.recentIds.filter((id) => trackMap.has(id)).length}
@@ -1469,6 +1781,7 @@ export const App: React.FC = () => {
               onDeletePlaylist={(id) => void handleDeletePlaylist(id)}
               onPickFiles={() => fileInputRef.current?.click()}
               onPickFolder={() => folderInputRef.current?.click()}
+              onOpenCloud={() => setShowCloud(true)}
               onLoadDemo={() => void handleLoadDemo(false)}
               onOpenInstall={() => setShowInstall(true)}
               isInstalled={isInstalled}
@@ -1512,6 +1825,7 @@ export const App: React.FC = () => {
 
                 <div className="toolbar-right">
                   {(activeView === 'library' ||
+                    activeView === 'cloud' ||
                     activeView === 'videos' ||
                     activeView === 'favorites') && (
                     <select
@@ -1539,6 +1853,16 @@ export const App: React.FC = () => {
                         : formatTime(sleepTimer.remainingSec)}
                     </button>
                   )}
+
+                  <button
+                    className={`chip-pill ${settings.driveFolders.length > 0 ? 'active' : ''}`}
+                    onClick={() => setShowCloud(true)}
+                    title="Google Drive & Streaming Online (G)"
+                    style={{ padding: '6px 10px' }}
+                  >
+                    <Cloud size={13} />
+                    <span className="hide-xs">Drive</span>
+                  </button>
 
                   <button
                     className={`chip-pill ${settings.backgroundSafeMode || installPrompt ? 'active' : ''}`}
@@ -1593,9 +1917,20 @@ export const App: React.FC = () => {
                       }}
                     >
                       <div className="hero-kicker">
-                        <span className={`live-dot ${isPlaying ? 'pulsing' : ''}`} />
-                        {isPlaying ? 'Sedang Diputar' : 'Siap Diputar'}
+                        <span className={`live-dot ${isPlaying || isBuffering ? 'pulsing' : ''}`} />
+                        {isBuffering
+                          ? 'Memuat Stream...'
+                          : isPlaying
+                            ? 'Sedang Diputar'
+                            : 'Siap Diputar'}
                         {currentTrack.mediaType === 'video' ? ' • Video MP4' : ' • Audio'}
+                        {currentTrack.sourceType === 'gdrive'
+                          ? currentTrack.isOfflineCached
+                            ? ' • Drive Offline'
+                            : ' • Google Drive'
+                          : currentTrack.sourceType === 'url'
+                            ? ' • Stream Online'
+                            : ''}
                       </div>
 
                       {/* YouTube Music Compact Lagu | Video Switcher */}
@@ -1697,7 +2032,18 @@ export const App: React.FC = () => {
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    {activeView === 'library' && (
+                    {activeView === 'cloud' && (
+                      <button
+                        className="glass-btn"
+                        style={{ padding: '7px 12px', fontSize: 12 }}
+                        onClick={() => setShowCloud(true)}
+                      >
+                        <Cloud size={14} style={{ color: 'var(--accent-secondary)' }} /> Tambah /
+                        Sinkron Drive
+                      </button>
+                    )}
+
+                    {(activeView === 'library' || activeView === 'cloud') && (
                       <div className="filter-chip-row">
                         <button
                           className={`chip-pill ${mediaFilter === 'all' ? 'active' : ''}`}
@@ -1746,9 +2092,12 @@ export const App: React.FC = () => {
                   canReorder={Boolean(activePlaylist && !searchQuery)}
                   emptyTitle={viewMeta.emptyTitle}
                   emptySubtitle={viewMeta.emptySub}
-                  showImportCtas={activeView === 'library' || activeView === 'videos'}
+                  showImportCtas={
+                    activeView === 'library' || activeView === 'cloud' || activeView === 'videos'
+                  }
                   showDemoCta={activeView === 'library' && !hasDemoTracks}
                   isSearchActive={searchQuery.trim().length > 0}
+                  downloadingTrackId={downloadingTrackId}
                   onClearSearch={() => setSearchQuery('')}
                   onPlayTrack={(track) =>
                     void loadAndPlayTrack(
@@ -1777,9 +2126,12 @@ export const App: React.FC = () => {
                     }
                     setSidePanel('lyrics');
                   }}
+                  onSaveTrackOffline={(track) => void handleSaveTrackOffline(track)}
+                  onRemoveTrackOffline={(track) => void handleRemoveTrackOffline(track)}
                   onDeleteTrack={(id) => void handleDeleteTrack(id)}
                   onPickFiles={() => fileInputRef.current?.click()}
                   onPickFolder={() => folderInputRef.current?.click()}
+                  onOpenCloud={() => setShowCloud(true)}
                   onLoadDemo={() => void handleLoadDemo(false)}
                 />
               </div>
@@ -1848,7 +2200,10 @@ export const App: React.FC = () => {
                     <MediaInfoPanel
                       currentTrack={currentTrack}
                       allTracks={tracks}
+                      downloadingTrackId={downloadingTrackId}
                       onPlayTrack={(t) => void loadAndPlayTrack(t)}
+                      onSaveTrackOffline={(t) => void handleSaveTrackOffline(t)}
+                      onRemoveTrackOffline={(t) => void handleRemoveTrackOffline(t)}
                     />
                   )}
                 </div>
@@ -1947,6 +2302,29 @@ export const App: React.FC = () => {
             showToast('Antrean prioritas dikosongkan');
           }}
           onPickFiles={() => fileInputRef.current?.click()}
+          downloadingTrackId={downloadingTrackId}
+          onSaveTrackOffline={(t) => void handleSaveTrackOffline(t)}
+          onRemoveTrackOffline={(t) => void handleRemoveTrackOffline(t)}
+        />
+      )}
+
+      {/* Google Drive & Direct Online URL Streaming Modal */}
+      {showCloud && (
+        <CloudDriveModal
+          apiKey={settings.googleDriveApiKey}
+          driveFolders={settings.driveFolders}
+          syncing={cloudSyncing}
+          syncStatus={cloudSyncStatus}
+          onSaveApiKey={(key) =>
+            setSettings((prev) =>
+              prev.googleDriveApiKey === key ? prev : { ...prev, googleDriveApiKey: key }
+            )
+          }
+          onImportDriveLink={handleImportDriveLink}
+          onResyncFolder={handleResyncDriveFolder}
+          onRemoveFolder={handleRemoveDriveFolder}
+          onAddDirectUrl={handleAddDirectUrl}
+          onClose={() => setShowCloud(false)}
         />
       )}
 

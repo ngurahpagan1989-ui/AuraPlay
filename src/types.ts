@@ -10,6 +10,15 @@ export interface AdaptivePalette {
 export type MediaType = 'audio' | 'video';
 export type MediaViewMode = 'song' | 'video';
 export type MediaFilter = 'all' | 'audio' | 'video';
+export type TrackSourceType = 'local' | 'gdrive' | 'url';
+
+export interface DriveFolderSource {
+  id: string;
+  name: string;
+  resourceKey?: string;
+  trackCount: number;
+  lastSyncedAt: number;
+}
 
 export interface Track {
   id: string;
@@ -28,6 +37,12 @@ export interface Track {
   isDemo?: boolean;
   fileSize?: number;
   mimeType?: string;
+  sourceType?: TrackSourceType;
+  remoteUrl?: string;
+  driveFileId?: string;
+  driveResourceKey?: string;
+  driveFolderId?: string;
+  isOfflineCached?: boolean;
 }
 
 export interface Playlist {
@@ -43,6 +58,7 @@ export type SortBy = 'added' | 'title' | 'artist' | 'duration';
 export type VisualizerMode = 'bars' | 'radial' | 'wave';
 export type NavView =
   | 'library'
+  | 'cloud'
   | 'videos'
   | 'favorites'
   | 'recent'
@@ -81,4 +97,6 @@ export interface AppSettings {
   eq: EqState;
   favoriteIds: string[];
   recentIds: string[];
+  googleDriveApiKey: string;
+  driveFolders: DriveFolderSource[];
 }

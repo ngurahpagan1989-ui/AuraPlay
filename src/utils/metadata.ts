@@ -34,7 +34,7 @@ export function stripExtension(name: string): string {
   return name.replace(/\.[^/.]+$/, '');
 }
 
-function parseFilenameFallback(fileName: string): { title: string; artist: string } {
+export function parseFilenameFallback(fileName: string): { title: string; artist: string } {
   const base = stripExtension(fileName).replace(/_/g, ' ').trim();
   const stripped = base.replace(/^\d{1,3}(?:[._-]\s*|\s+[-–—]\s+)/, '').trim();
   const cleaned = stripped || base;

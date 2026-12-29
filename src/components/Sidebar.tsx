@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Check,
   Clock,
+  Cloud,
   Film,
   FolderOpen,
   Heart,
@@ -21,6 +22,7 @@ interface SidebarProps {
   activeView: NavView;
   onSelectView: (view: NavView) => void;
   totalTracks: number;
+  cloudCount: number;
   videoCount: number;
   favoriteCount: number;
   recentCount: number;
@@ -31,6 +33,7 @@ interface SidebarProps {
   onDeletePlaylist: (id: string) => void;
   onPickFiles: () => void;
   onPickFolder: () => void;
+  onOpenCloud: () => void;
   onLoadDemo: () => void;
   onOpenInstall: () => void;
   isInstalled: boolean;
@@ -43,6 +46,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeView,
   onSelectView,
   totalTracks,
+  cloudCount,
   videoCount,
   favoriteCount,
   recentCount,
@@ -53,6 +57,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDeletePlaylist,
   onPickFiles,
   onPickFolder,
+  onOpenCloud,
   onLoadDemo,
   onOpenInstall,
   isInstalled,
@@ -118,6 +123,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </button>
       </div>
 
+      <button
+        className="glass-btn cloud-import-btn"
+        onClick={() => {
+          onOpenCloud();
+          onCloseMobile();
+        }}
+        title="Streaming musik & video dari Google Drive atau URL Online"
+      >
+        <Cloud size={15} style={{ color: 'var(--accent-secondary)' }} />
+        <span>Google Drive / Online</span>
+      </button>
+
       {!hasDemoTracks && (
         <button
           className="glass-btn"
@@ -145,6 +162,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span className="nav-item-name">Semua Media</span>
           </span>
           <span className="nav-badge">{totalTracks}</span>
+        </button>
+
+        <button
+          className={`nav-item ${activeView === 'cloud' ? 'active' : ''}`}
+          onClick={() => pickView('cloud')}
+        >
+          <span className="nav-item-left">
+            <Cloud size={16} />
+            <span className="nav-item-name">Google Drive & Online</span>
+          </span>
+          <span className="nav-badge">{cloudCount}</span>
         </button>
 
         <button

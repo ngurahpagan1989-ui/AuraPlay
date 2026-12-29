@@ -1,0 +1,35 @@
+{
+  "name": "AuraPlay — MP3 & MP4 Music Player",
+  "short_name": "AuraPlay",
+  "description": "Pemutar MP3 & Video Musik MP4 bergaya YouTube Music × Dark Glassmorphism dengan Equalizer 10-band, Visualizer real-time, lirik sinkron .lrc, Sleep Timer, dan pemutaran layar mati.",
+  "start_url": "./",
+  "scope": "./",
+  "id": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#07080e",
+  "theme_color": "#07080e",
+  "lang": "id",
+  "categories": ["music", "audio", "entertainment"],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

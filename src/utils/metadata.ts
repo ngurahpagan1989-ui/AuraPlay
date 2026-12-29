@@ -1,6 +1,7 @@
 import { parseBlob } from 'music-metadata';
 import type { MediaType, Track } from '../types';
 import { extractPaletteFromImage, getSeededPalette } from './colorExtract';
+import { formatLrcTimestamp } from './lrcParser';
 
 const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac', 'opus']);
 const VIDEO_EXTENSIONS = new Set(['mp4', 'm4v', 'webm', 'mov', 'ogv', 'mkv']);
@@ -10,6 +11,7 @@ export function getFileExtension(name: string): string {
 }
 
 export function isVideoFile(file: File): boolean {
+  if (file.type && file.type.startsWith('audio/')) return false;
   if (file.type && file.type.startsWith('video/')) return true;
   return VIDEO_EXTENSIONS.has(getFileExtension(file.name));
 }
@@ -34,7 +36,8 @@ export function stripExtension(name: string): string {
 
 function parseFilenameFallback(fileName: string): { title: string; artist: string } {
   const base = stripExtension(fileName).replace(/_/g, ' ').trim();
-  const cleaned = base.replace(/^\d{1,3}[\s._-]+/, '');
+  const stripped = base.replace(/^\d{1,3}(?:[._-]\s*|\s+[-–—]\s+)/, '').trim();
+  const cleaned = stripped || base;
   const parts = cleaned.split(/\s+[-–—]\s+/);
   if (parts.length >= 2) {
     return {
@@ -53,10 +56,21 @@ function probeAudioDuration(blob: Blob): Promise<number> {
     const url = URL.createObjectURL(blob);
     const audio = new Audio();
     audio.preload = 'metadata';
+
+    let finished = false;
     const done = (val: number) => {
+      if (finished) return;
+      finished = true;
+      window.clearTimeout(timeoutId);
+      audio.onloadedmetadata = null;
+      audio.onerror = null;
+      audio.removeAttribute('src');
+      audio.load();
       URL.revokeObjectURL(url);
       resolve(Number.isFinite(val) && val > 0 ? val : 0);
     };
+
+    const timeoutId = window.setTimeout(() => done(audio.duration), 6000);
     audio.onloadedmetadata = () => done(audio.duration);
     audio.onerror = () => done(0);
     audio.src = url;
@@ -135,7 +149,16 @@ function probeVideoAndThumbnail(blob: Blob, needThumbnail: boolean): Promise<Vid
       const targetTime = dur > 3 ? Math.min(4, dur * 0.15) : Math.min(0.5, dur * 0.25);
       if (targetTime > 0.05) {
         video.currentTime = targetTime;
-      } else {
+      } else if (video.readyState >= 2) {
+        captureFrame();
+      }
+    };
+
+    video.onloadeddata = () => {
+      if (!needThumbnail) return;
+      const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+      const targetTime = dur > 3 ? Math.min(4, dur * 0.15) : Math.min(0.5, dur * 0.25);
+      if (targetTime <= 0.05) {
         captureFrame();
       }
     };
@@ -181,7 +204,8 @@ function resizeCoverToDataUrl(blob: Blob, maxSize = 480): Promise<string | undef
 
 export async function extractTrackMetadata(
   file: File,
-  pairedLyrics?: string
+  pairedLyrics?: string,
+  addedAt?: number
 ): Promise<Track> {
   const videoFlag = isVideoFile(file);
   const mediaType: MediaType = videoFlag ? 'video' : 'audio';
@@ -220,12 +244,7 @@ export async function extractTrackMetadata(
       } else if (lyrEntry && typeof lyrEntry === 'object') {
         if (Array.isArray(lyrEntry.syncText) && lyrEntry.syncText.length > 0) {
           lyrics = lyrEntry.syncText
-            .map((s) => {
-              const sec = (s.timestamp || 0) / 1000;
-              const m = Math.floor(sec / 60);
-              const r = (sec % 60).toFixed(2).padStart(5, '0');
-              return `[${String(m).padStart(2, '0')}:${r}]${s.text}`;
-            })
+            .map((s) => `${formatLrcTimestamp((s.timestamp || 0) / 1000)}${s.text}`)
             .join('\n');
         } else if (lyrEntry.text) {
           lyrics = lyrEntry.text;
@@ -263,7 +282,7 @@ export async function extractTrackMetadata(
     coverArt,
     palette,
     lyrics,
-    addedAt: Date.now(),
+    addedAt: addedAt ?? Date.now(),
     fileSize: file.size,
     mimeType: file.type || (videoFlag ? 'video/mp4' : 'audio/mpeg'),
   };

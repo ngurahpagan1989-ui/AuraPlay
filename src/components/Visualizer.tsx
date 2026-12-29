@@ -18,6 +18,8 @@ export const Visualizer: React.FC<VisualizerProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const peaksRef = useRef<Float32Array>(new Float32Array(64));
+  const propsRef = useRef({ mode, isPlaying, palette, mini });
+  propsRef.current = { mode, isPlaying, palette, mini };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -45,6 +47,16 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     const ro = new ResizeObserver(resize);
     ro.observe(canvas);
 
+    const drawRoundedBar = (x: number, y: number, bw: number, bh: number, radius: number) => {
+      ctx.beginPath();
+      if (typeof ctx.roundRect === 'function') {
+        ctx.roundRect(x, y, bw, bh, radius);
+      } else {
+        ctx.rect(x, y, bw, bh);
+      }
+      ctx.fill();
+    };
+
     const render = () => {
       // Stop rendering when tab/screen is hidden to save battery & keep background playback alive
       if (document.hidden) {
@@ -52,19 +64,28 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         return;
       }
       rafId = requestAnimationFrame(render);
-      phase += isPlaying ? 0.06 : 0.018;
+
+      const {
+        mode: curMode,
+        isPlaying: curPlaying,
+        palette: curPalette,
+        mini: curMini,
+      } = propsRef.current;
+
+      phase += curPlaying ? 0.06 : 0.018;
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const w = canvas.width / dpr;
       const h = canvas.height / dpr;
+      if (w < 12 || h < 12) return;
 
       ctx.save();
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, w, h);
 
       const analyser = audioEngine.getAnalyser();
-      const hasLiveSignal = Boolean(analyser && isPlaying);
-      const isDirectPlaying = Boolean(!analyser && isPlaying);
+      const hasLiveSignal = Boolean(analyser && curPlaying);
+      const isDirectPlaying = Boolean(!analyser && curPlaying);
 
       if (hasLiveSignal && analyser) {
         analyser.getByteFrequencyData(freqData);
@@ -72,16 +93,16 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       }
 
       const grad = ctx.createLinearGradient(0, 0, w, 0);
-      grad.addColorStop(0, palette.primary);
-      grad.addColorStop(0.55, palette.secondary);
-      grad.addColorStop(1, palette.tertiary);
+      grad.addColorStop(0, curPalette.primary);
+      grad.addColorStop(0.55, curPalette.secondary);
+      grad.addColorStop(1, curPalette.tertiary);
 
-      if (mode === 'bars' || mini) {
-        const barCount = mini ? 28 : Math.min(54, Math.max(24, Math.floor(w / 9)));
-        const gap = mini ? 3 : 4;
+      if (curMode === 'bars' || curMini) {
+        const barCount = curMini ? 28 : Math.min(54, Math.max(24, Math.floor(w / 9)));
+        const gap = curMini ? 3 : 4;
         const barW = Math.max(2.5, (w - gap * (barCount - 1) - 16) / barCount);
         const startX = (w - (barW * barCount + gap * (barCount - 1))) / 2;
-        const maxBarH = h - (mini ? 12 : 20);
+        const maxBarH = Math.max(4, h - (curMini ? 12 : 20));
         const peaks = peaksRef.current;
 
         for (let i = 0; i < barCount; i++) {
@@ -115,38 +136,36 @@ export const Visualizer: React.FC<VisualizerProps> = ({
           const targetH = Math.max(3, norm * maxBarH);
           const prevPeak = peaks[i] || 0;
           const nextPeak =
-            targetH > prevPeak ? targetH : Math.max(targetH, prevPeak - (mini ? 0.8 : 1.15));
+            targetH > prevPeak ? targetH : Math.max(targetH, prevPeak - (curMini ? 0.8 : 1.15));
           peaks[i] = nextPeak;
 
           const x = startX + i * (barW + gap);
           const y = h - 8 - targetH;
 
           const vGrad = ctx.createLinearGradient(x, h - 8, x, y);
-          vGrad.addColorStop(0, `rgba(${palette.primaryRgb}, 0.45)`);
-          vGrad.addColorStop(0.6, palette.secondary);
+          vGrad.addColorStop(0, `rgba(${curPalette.primaryRgb}, 0.45)`);
+          vGrad.addColorStop(0.6, curPalette.secondary);
           vGrad.addColorStop(1, '#ffffff');
 
           ctx.fillStyle = vGrad;
-          ctx.beginPath();
-          ctx.roundRect(x, y, barW, targetH, Math.min(4, barW / 2));
-          ctx.fill();
+          drawRoundedBar(x, y, barW, targetH, Math.min(4, barW / 2));
 
-          if (!mini) {
+          if (!curMini) {
             const capY = h - 8 - nextPeak - 3;
             ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
             ctx.fillRect(x, Math.max(4, capY), barW, 2);
           }
         }
-      } else if (mode === 'radial') {
+      } else if (curMode === 'radial') {
         const cx = w / 2;
         const cy = h / 2;
-        const baseR = Math.min(w, h) * 0.24;
-        const maxExtend = Math.min(w, h) * 0.24;
+        const baseR = Math.max(4, Math.min(w, h) * 0.24);
+        const maxExtend = Math.max(4, Math.min(w, h) * 0.24);
         const spokes = 60;
 
         const coreGrad = ctx.createRadialGradient(cx, cy, 2, cx, cy, baseR * 1.7);
-        coreGrad.addColorStop(0, `rgba(${palette.primaryRgb}, 0.55)`);
-        coreGrad.addColorStop(0.6, `rgba(${palette.secondaryRgb}, 0.18)`);
+        coreGrad.addColorStop(0, `rgba(${curPalette.primaryRgb}, 0.55)`);
+        coreGrad.addColorStop(0.6, `rgba(${curPalette.secondaryRgb}, 0.18)`);
         coreGrad.addColorStop(1, 'transparent');
         ctx.fillStyle = coreGrad;
         ctx.beginPath();
@@ -170,7 +189,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
 
           const r1 = baseR;
           const r2 = baseR + 4 + Math.max(0.05, mag) * maxExtend;
-          ctx.strokeStyle = i % 2 === 0 ? palette.primary : palette.secondary;
+          ctx.strokeStyle = i % 2 === 0 ? curPalette.primary : curPalette.secondary;
           ctx.lineWidth = 2.4;
           ctx.lineCap = 'round';
           ctx.beginPath();
@@ -182,7 +201,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
         ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.arc(cx, cy, baseR - 2, 0, Math.PI * 2);
+        ctx.arc(cx, cy, Math.max(2, baseR - 2), 0, Math.PI * 2);
         ctx.stroke();
       } else {
         const midY = h / 2;
@@ -207,7 +226,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
           if (i === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         }
-        ctx.strokeStyle = `rgba(${palette.tertiaryRgb}, 0.48)`;
+        ctx.strokeStyle = `rgba(${curPalette.tertiaryRgb}, 0.48)`;
         ctx.lineWidth = 2;
         ctx.stroke();
 
@@ -233,7 +252,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         ctx.strokeStyle = grad;
         ctx.lineWidth = 3;
         ctx.shadowBlur = 14;
-        ctx.shadowColor = palette.primary;
+        ctx.shadowColor = curPalette.primary;
         ctx.stroke();
         ctx.shadowBlur = 0;
       }
@@ -257,7 +276,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       if (rafId) cancelAnimationFrame(rafId);
       ro.disconnect();
     };
-  }, [mode, isPlaying, palette, mini]);
+  }, []);
 
   return (
     <canvas

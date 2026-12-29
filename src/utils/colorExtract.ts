@@ -92,7 +92,7 @@ function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
 }
 
 function hslToRgb(h: number, s: number, l: number): [number, number, number] {
-  const hn = ((h % 360) + 360) % 360 / 360;
+  const hn = (((h % 360) + 360) % 360) / 360;
   if (s === 0) {
     const v = Math.round(l * 255);
     return [v, v, v];
@@ -128,6 +128,15 @@ export async function extractPaletteFromImage(
   fallbackSeed = 'auraplay'
 ): Promise<AdaptivePalette> {
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (pal: AdaptivePalette) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(pal);
+    };
+    const timer = window.setTimeout(() => finish(getSeededPalette(fallbackSeed)), 5000);
+
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
@@ -138,7 +147,7 @@ export async function extractPaletteFromImage(
         canvas.height = size;
         const ctx = canvas.getContext('2d');
         if (!ctx) {
-          resolve(getSeededPalette(fallbackSeed));
+          finish(getSeededPalette(fallbackSeed));
           return;
         }
         ctx.drawImage(img, 0, 0, size, size);
@@ -175,7 +184,7 @@ export async function extractPaletteFromImage(
 
         const sorted = Array.from(buckets.entries()).sort((a, b) => b[1].score - a[1].score);
         if (sorted.length === 0) {
-          resolve(getSeededPalette(fallbackSeed));
+          finish(getSeededPalette(fallbackSeed));
           return;
         }
 
@@ -207,7 +216,7 @@ export async function extractPaletteFromImage(
           tRgb = hslToRgb(ph - 48, Math.min(0.88, ps), Math.min(0.62, pl));
         }
 
-        resolve({
+        finish({
           primary: rgbToHex(...pRgb),
           secondary: rgbToHex(...sRgb),
           tertiary: rgbToHex(...tRgb),
@@ -216,10 +225,10 @@ export async function extractPaletteFromImage(
           tertiaryRgb: `${tRgb[0]}, ${tRgb[1]}, ${tRgb[2]}`,
         });
       } catch {
-        resolve(getSeededPalette(fallbackSeed));
+        finish(getSeededPalette(fallbackSeed));
       }
     };
-    img.onerror = () => resolve(getSeededPalette(fallbackSeed));
+    img.onerror = () => finish(getSeededPalette(fallbackSeed));
     img.src = imageDataUrl;
   });
 }

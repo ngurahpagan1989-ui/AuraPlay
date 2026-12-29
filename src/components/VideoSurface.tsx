@@ -23,6 +23,11 @@ export const VideoSurface: React.FC<VideoSurfaceProps> = ({
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const isVideoTrack = track?.mediaType === 'video';
+  const supportsPiP =
+    typeof document !== 'undefined' && Boolean(document.pictureInPictureEnabled);
+  const showPosterOverlay = Boolean(
+    isVideoTrack && track?.coverArt && !isPlaying && !audioEngine.hasLoadedSource()
+  );
 
   useEffect(() => {
     const el = hostRef.current;
@@ -81,11 +86,23 @@ export const VideoSurface: React.FC<VideoSurfaceProps> = ({
       role="button"
       tabIndex={0}
       onKeyDown={(e) => {
-        if (e.key === 'Enter') onTogglePlay();
+        if (e.target === e.currentTarget && e.key === 'Enter') {
+          e.preventDefault();
+          onTogglePlay();
+        }
       }}
       title="Klik untuk Putar / Jeda video"
     >
       <div ref={hostRef} className="video-host-el" />
+
+      {showPosterOverlay && track?.coverArt && (
+        <img
+          src={track.coverArt}
+          alt={track.title}
+          className="video-poster-overlay"
+          draggable={false}
+        />
+      )}
 
       {/* Center play indicator when paused */}
       {!isPlaying && (
@@ -106,14 +123,16 @@ export const VideoSurface: React.FC<VideoSurfaceProps> = ({
           >
             {isPlaying ? <Pause size={13} /> : <Play size={13} />}
           </button>
-          <button
-            className="video-hud-btn"
-            onClick={() => void audioEngine.togglePictureInPicture()}
-            title="Picture-in-Picture (Jendela Mengambang)"
-            aria-label="Picture-in-Picture"
-          >
-            <PictureInPicture2 size={13} />
-          </button>
+          {supportsPiP && (
+            <button
+              className="video-hud-btn"
+              onClick={() => void audioEngine.togglePictureInPicture()}
+              title="Picture-in-Picture (Jendela Mengambang)"
+              aria-label="Picture-in-Picture"
+            >
+              <PictureInPicture2 size={13} />
+            </button>
+          )}
           <button
             className="video-hud-btn"
             onClick={() => void audioEngine.requestVideoFullscreen()}

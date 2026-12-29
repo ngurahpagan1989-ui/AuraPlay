@@ -2,6 +2,7 @@ import React from 'react';
 import { Film, HardDrive, Music2, Play, Sparkles } from 'lucide-react';
 import type { Track } from '../types';
 import { formatFileSize, formatTime } from '../utils/lrcParser';
+import { getFileExtension } from '../utils/metadata';
 import { CoverArt } from './CoverArt';
 
 interface MediaInfoPanelProps {
@@ -25,6 +26,8 @@ export const MediaInfoPanel: React.FC<MediaInfoPanelProps> = ({
   }
 
   const isVideo = currentTrack.mediaType === 'video';
+  const ext = getFileExtension(currentTrack.fileName).toUpperCase();
+  const formatLabel = isVideo ? `Video ${ext || 'MP4'}` : `Audio ${ext || 'MP3'}`;
   const related = allTracks
     .filter((t) => t.id !== currentTrack.id)
     .sort((a, b) => {
@@ -60,7 +63,7 @@ export const MediaInfoPanel: React.FC<MediaInfoPanelProps> = ({
         <div className="media-meta-grid">
           <div className="media-meta-pill">
             {isVideo ? <Film size={13} /> : <Music2 size={13} />}
-            <span>{isVideo ? 'Video MP4' : 'Audio MP3'}</span>
+            <span>{formatLabel}</span>
           </div>
           {isVideo && currentTrack.videoWidth && currentTrack.videoHeight && (
             <div className="media-meta-pill">

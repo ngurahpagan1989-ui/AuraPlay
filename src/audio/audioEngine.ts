@@ -31,6 +31,7 @@ export interface AudioEventHandlers {
   onPlay: () => void;
   onPause: () => void;
   onEnded: () => void;
+  onError?: (message: string) => void;
 }
 
 function createConfiguredMedia(): HTMLVideoElement {
@@ -53,6 +54,29 @@ function createConfiguredMedia(): HTMLVideoElement {
   return el;
 }
 
+function clearMediaElement(el: HTMLVideoElement): void {
+  el.pause();
+  el.poster = '';
+  el.removeAttribute('src');
+  el.load();
+}
+
+function reparentElement(parent: HTMLElement, child: HTMLElement): void {
+  if (child.parentElement === parent) return;
+  const moveBefore = (
+    parent as HTMLElement & { moveBefore?: (node: Node, ref: Node | null) => void }
+  ).moveBefore;
+  if (typeof moveBefore === 'function' && child.isConnected && parent.isConnected) {
+    try {
+      moveBefore.call(parent, child, null);
+      return;
+    } catch {
+      // fall through to standard appendChild
+    }
+  }
+  parent.appendChild(child);
+}
+
 class MediaEngine {
   /** DSP media element routed through Web Audio API (10-band EQ + Analyser) — plays BOTH MP3 & MP4 */
   private readonly dspMedia: HTMLVideoElement;
@@ -66,6 +90,7 @@ class MediaEngine {
 
   private backgroundSafeMode = false;
   private isSwitchingMode = false;
+  private switchToken = 0;
 
   private ctx: AudioContext | null = null;
   private source: MediaElementAudioSourceNode | null = null;
@@ -76,6 +101,8 @@ class MediaEngine {
   private masterGain: GainNode | null = null;
 
   private currentUrl: string | null = null;
+  private currentPoster = '';
+  private pendingSeek: number | null = null;
   private volume = 0.82;
   private muted = false;
   private playbackRate = 1;
@@ -100,6 +127,16 @@ class MediaEngine {
       });
       el.addEventListener('loadedmetadata', () => {
         if (this.backgroundSafeMode !== isDirect || this.isSwitchingMode) return;
+        el.defaultPlaybackRate = this.playbackRate;
+        el.playbackRate = this.playbackRate;
+
+        if (this.pendingSeek !== null && Number.isFinite(el.duration) && el.duration > 0) {
+          const target = Math.max(0, Math.min(el.duration, this.pendingSeek));
+          this.pendingSeek = null;
+          el.currentTime = target;
+          this.handlers?.onTimeUpdate(target);
+        }
+
         if (Number.isFinite(el.duration) && el.duration > 0) {
           this.handlers?.onLoadedMetadata(el.duration);
           this.syncMediaPosition();
@@ -119,6 +156,13 @@ class MediaEngine {
       el.addEventListener('ended', () => {
         if (this.backgroundSafeMode !== isDirect || this.isSwitchingMode) return;
         this.handlers?.onEnded();
+      });
+      el.addEventListener('error', () => {
+        if (this.backgroundSafeMode !== isDirect || this.isSwitchingMode) return;
+        if (!this.currentUrl || !el.getAttribute('src')) return;
+        this.updateMediaPlaybackState('paused');
+        this.handlers?.onPause();
+        this.handlers?.onError?.('Format media tidak didukung oleh browser ini atau file rusak.');
       });
     };
 
@@ -162,12 +206,13 @@ class MediaEngine {
     }
 
     const topHost = this.hostStack[this.hostStack.length - 1];
-    if (topHost && document.contains(topHost)) {
-      if (active.parentElement !== topHost) {
-        topHost.appendChild(active);
-      }
-    } else if (parking && active.parentElement !== parking) {
-      parking.appendChild(active);
+    const targetParent = topHost && document.contains(topHost) ? topHost : parking;
+    if (!targetParent || active.parentElement === targetParent) return;
+
+    const wasPlaying = !active.paused && Boolean(this.currentUrl);
+    reparentElement(targetParent, active);
+    if (wasPlaying && active.paused) {
+      void active.play().catch(() => {});
     }
   }
 
@@ -186,7 +231,7 @@ class MediaEngine {
 
   public async togglePictureInPicture(): Promise<boolean> {
     const el = this.audio;
-    if (!('pictureInPictureEnabled' in document)) return false;
+    if (typeof document === 'undefined' || !document.pictureInPictureEnabled) return false;
     try {
       if (document.pictureInPictureElement) {
         await document.exitPictureInPicture();
@@ -233,6 +278,10 @@ class MediaEngine {
     return Boolean(this.currentUrl);
   }
 
+  public hasDspGraph(): boolean {
+    return Boolean(this.ctx && this.source);
+  }
+
   public subscribe(handlers: AudioEventHandlers): () => void {
     this.handlers = handlers;
     return () => {
@@ -276,7 +325,7 @@ class MediaEngine {
   public ensureGraph(): void {
     if (this.backgroundSafeMode) return;
 
-    if (this.ctx) {
+    if (this.ctx && this.source) {
       if (this.ctx.state !== 'running') {
         void this.ctx.resume().catch(() => {});
       }
@@ -345,9 +394,20 @@ class MediaEngine {
     this.applyEq(this.eqState);
   }
 
+  private applyDirectVolume(): void {
+    const effective = this.muted ? 0 : Math.max(0, Math.min(1, this.volume * this.fadeMultiplier));
+    this.directMedia.volume = effective;
+    this.directMedia.muted = this.muted;
+    if (!this.hasDspGraph()) {
+      this.dspMedia.volume = effective;
+      this.dspMedia.muted = this.muted;
+    }
+  }
+
   public async setBackgroundSafeMode(enabled: boolean): Promise<void> {
     if (this.backgroundSafeMode === enabled) return;
 
+    const token = ++this.switchToken;
     const prevEl = this.audio;
     const wasPlaying = !prevEl.paused && Boolean(this.currentUrl);
     const resumeTime = prevEl.currentTime || 0;
@@ -360,59 +420,99 @@ class MediaEngine {
 
       this.syncDomMount();
       this.applyDirectVolume();
+      nextEl.defaultPlaybackRate = this.playbackRate;
       nextEl.playbackRate = this.playbackRate;
 
       if (this.currentUrl) {
-        nextEl.src = this.currentUrl;
+        const targetUrl = this.currentUrl;
+        nextEl.poster = this.currentPoster;
+        nextEl.src = targetUrl;
         nextEl.load();
+
         await new Promise<void>((resolve) => {
-          const onReady = () => {
-            nextEl.removeEventListener('loadedmetadata', onReady);
-            nextEl.removeEventListener('error', onReady);
+          let settled = false;
+          const done = () => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timer);
+            nextEl.removeEventListener('loadedmetadata', done);
+            nextEl.removeEventListener('error', done);
             resolve();
           };
-          nextEl.addEventListener('loadedmetadata', onReady);
-          nextEl.addEventListener('error', onReady);
+          const timer = window.setTimeout(done, 4000);
+          nextEl.addEventListener('loadedmetadata', done);
+          nextEl.addEventListener('error', done);
         });
+
+        if (token !== this.switchToken || this.currentUrl !== targetUrl) return;
+
+        nextEl.defaultPlaybackRate = this.playbackRate;
+        nextEl.playbackRate = this.playbackRate;
         if (resumeTime > 0 && Number.isFinite(nextEl.duration)) {
           nextEl.currentTime = Math.min(resumeTime, Math.max(0, nextEl.duration - 0.1));
         }
+
         if (wasPlaying) {
           if (!enabled) this.ensureGraph();
           await nextEl.play().catch(() => {});
         }
       }
     } finally {
-      this.isSwitchingMode = false;
-      this.syncMediaPosition();
+      if (token === this.switchToken) {
+        this.isSwitchingMode = false;
+        const active = this.audio;
+        if (this.currentUrl) {
+          if (!active.paused) {
+            this.updateMediaPlaybackState('playing');
+            this.handlers?.onPlay();
+          } else {
+            this.updateMediaPlaybackState('paused');
+            this.handlers?.onPause();
+          }
+          this.syncMediaPosition();
+        }
+      }
     }
   }
 
-  private applyDirectVolume(): void {
-    const effective = this.muted ? 0 : Math.max(0, Math.min(1, this.volume * this.fadeMultiplier));
-    this.directMedia.volume = effective;
-    this.directMedia.muted = this.muted;
-  }
-
   public loadBlob(blob: Blob, poster?: string): void {
-    this.dspMedia.pause();
-    this.directMedia.pause();
+    this.pendingSeek = null;
+    const inactive = this.backgroundSafeMode ? this.dspMedia : this.directMedia;
+    clearMediaElement(inactive);
+    this.audio.pause();
 
     if (this.currentUrl) {
       URL.revokeObjectURL(this.currentUrl);
     }
     this.currentUrl = URL.createObjectURL(blob);
+    this.currentPoster = poster || '';
 
     const active = this.audio;
-    active.poster = poster || '';
+    active.poster = this.currentPoster;
+    active.defaultPlaybackRate = this.playbackRate;
     active.src = this.currentUrl;
-    active.playbackRate = this.playbackRate;
     active.load();
+    active.playbackRate = this.playbackRate;
+
     this.syncDomMount();
     this.resetFade();
   }
 
+  public clear(): void {
+    this.pendingSeek = null;
+    this.currentPoster = '';
+    if (this.currentUrl) {
+      URL.revokeObjectURL(this.currentUrl);
+      this.currentUrl = null;
+    }
+    clearMediaElement(this.dspMedia);
+    clearMediaElement(this.directMedia);
+    this.resetFade();
+    this.updateMediaPlaybackState('none');
+  }
+
   public async play(): Promise<void> {
+    if (!this.currentUrl) return;
     if (!this.backgroundSafeMode) {
       this.ensureGraph();
       if (this.ctx && this.ctx.state !== 'running') {
@@ -421,6 +521,8 @@ class MediaEngine {
     } else {
       this.applyDirectVolume();
     }
+    this.audio.defaultPlaybackRate = this.playbackRate;
+    this.audio.playbackRate = this.playbackRate;
     this.syncDomMount();
     await this.audio.play();
     this.updateMediaPlaybackState('playing');
@@ -432,21 +534,30 @@ class MediaEngine {
     this.updateMediaPlaybackState('paused');
   }
 
-  public seek(seconds: number): void {
-    if (!Number.isFinite(seconds)) return;
+  public seek(seconds: number): number {
+    if (!Number.isFinite(seconds)) return this.audio.currentTime || 0;
     const el = this.audio;
     const dur = el.duration;
-    const clamped = Number.isFinite(dur) ? Math.max(0, Math.min(dur, seconds)) : Math.max(0, seconds);
+    const clamped =
+      Number.isFinite(dur) && dur > 0
+        ? Math.max(0, Math.min(dur, seconds))
+        : Math.max(0, seconds);
+
+    if (el.readyState < 1) {
+      this.pendingSeek = clamped;
+      return clamped;
+    }
+
+    this.pendingSeek = null;
     el.currentTime = clamped;
     this.syncMediaPosition();
+    return clamped;
   }
 
   public setVolume(vol: number): void {
-    this.volume = Math.max(0, Math.min(1, vol));
+    this.volume = Math.max(0, Math.min(1, Number.isFinite(vol) ? vol : 0.82));
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime, 0.02);
-    } else {
-      this.dspMedia.volume = this.muted ? 0 : this.volume;
     }
     this.applyDirectVolume();
   }
@@ -455,16 +566,16 @@ class MediaEngine {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime, 0.02);
-    } else {
-      this.dspMedia.muted = muted;
     }
     this.applyDirectVolume();
   }
 
   public setPlaybackRate(rate: number): void {
-    const safe = Math.max(0.5, Math.min(2, rate));
+    const safe = Math.max(0.5, Math.min(2, Number.isFinite(rate) ? rate : 1));
     this.playbackRate = safe;
+    this.dspMedia.defaultPlaybackRate = safe;
     this.dspMedia.playbackRate = safe;
+    this.directMedia.defaultPlaybackRate = safe;
     this.directMedia.playbackRate = safe;
     this.syncMediaPosition();
   }

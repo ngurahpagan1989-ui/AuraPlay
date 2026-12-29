@@ -71,8 +71,16 @@ export const EqualizerModal: React.FC<EqualizerModalProps> = ({
     return d;
   };
 
+  const formatDb = (v: number) => {
+    const clean = Math.abs(v) < 0.05 ? 0 : v;
+    return clean > 0 ? `+${clean.toFixed(1)}` : clean.toFixed(1);
+  };
+
   const curvePath = buildSmoothPath(points);
-  const areaPath = `${curvePath} L ${points[points.length - 1].x} ${svgH} L ${points[0].x} ${svgH} Z`;
+  const areaPath =
+    points.length > 0
+      ? `${curvePath} L ${points[points.length - 1].x} ${svgH} L ${points[0].x} ${svgH} Z`
+      : '';
 
   return (
     <div className="modal-overlay" onClick={onClose}>
@@ -186,9 +194,7 @@ export const EqualizerModal: React.FC<EqualizerModalProps> = ({
         {/* Sliders: Preamp + 10 Bands */}
         <div className="eq-sliders-grid" style={{ opacity: eq.enabled ? 1 : 0.45 }}>
           <div className="eq-band-col">
-            <span className="eq-db-value">
-              {eq.preamp > 0 ? `+${eq.preamp.toFixed(1)}` : eq.preamp.toFixed(1)}
-            </span>
+            <span className="eq-db-value">{formatDb(eq.preamp)}</span>
             <div className="eq-vslider-wrap">
               <input
                 type="range"
@@ -196,9 +202,13 @@ export const EqualizerModal: React.FC<EqualizerModalProps> = ({
                 max={12}
                 step={0.5}
                 value={eq.preamp}
-                onChange={(e) => onChange({ ...eq, preamp: parseFloat(e.target.value) })}
+                onChange={(e) =>
+                  onChange({ ...eq, enabled: true, preamp: parseFloat(e.target.value) })
+                }
+                onDoubleClick={() => onChange({ ...eq, preamp: 0 })}
                 className="eq-vslider"
                 aria-label="Preamp"
+                title="Klik ganda untuk reset ke 0 dB"
               />
             </div>
             <span className="eq-freq-label" style={{ color: 'var(--accent-secondary)' }}>
@@ -212,9 +222,7 @@ export const EqualizerModal: React.FC<EqualizerModalProps> = ({
             const val = eq.gains[idx] ?? 0;
             return (
               <div key={band.freq} className="eq-band-col">
-                <span className="eq-db-value">
-                  {val > 0 ? `+${val.toFixed(1)}` : val.toFixed(1)}
-                </span>
+                <span className="eq-db-value">{formatDb(val)}</span>
                 <div className="eq-vslider-wrap">
                   <input
                     type="range"
@@ -223,8 +231,10 @@ export const EqualizerModal: React.FC<EqualizerModalProps> = ({
                     step={0.5}
                     value={val}
                     onChange={(e) => handleBandChange(idx, parseFloat(e.target.value))}
+                    onDoubleClick={() => handleBandChange(idx, 0)}
                     className="eq-vslider"
                     aria-label={`${band.label} Hz`}
+                    title="Klik ganda untuk reset ke 0 dB"
                   />
                 </div>
                 <span className="eq-freq-label">{band.label}</span>

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   FileText,
   FolderOpen,
@@ -11,6 +11,7 @@ import {
   Music2,
   Pause,
   Play,
+  SearchX,
   Sparkles,
   Trash2,
   Upload,
@@ -30,6 +31,9 @@ interface TrackListProps {
   emptyTitle: string;
   emptySubtitle: string;
   showImportCtas?: boolean;
+  showDemoCta?: boolean;
+  isSearchActive?: boolean;
+  onClearSearch?: () => void;
   onPlayTrack: (track: Track) => void;
   onTogglePlayPause: () => void;
   onToggleFavorite: (trackId: string) => void;
@@ -56,6 +60,9 @@ export const TrackList: React.FC<TrackListProps> = ({
   emptyTitle,
   emptySubtitle,
   showImportCtas = false,
+  showDemoCta = false,
+  isSearchActive = false,
+  onClearSearch,
   onPlayTrack,
   onTogglePlayPause,
   onToggleFavorite,
@@ -72,6 +79,7 @@ export const TrackList: React.FC<TrackListProps> = ({
 }) => {
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [overIdx, setOverIdx] = useState<number | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const [menuState, setMenuState] = useState<{
     track: Track;
     x: number;
@@ -81,24 +89,58 @@ export const TrackList: React.FC<TrackListProps> = ({
   useEffect(() => {
     if (!menuState) return;
     const close = () => setMenuState(null);
+    const onScroll = (e: Event) => {
+      if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) {
+        return;
+      }
+      setMenuState(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setMenuState(null);
+      }
+    };
     window.addEventListener('click', close);
-    window.addEventListener('scroll', close, true);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('click', close);
-      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('keydown', onKeyDown);
     };
   }, [menuState]);
 
   const openMenu = (e: React.MouseEvent, track: Track) => {
     e.stopPropagation();
-    const menuW = 230;
-    const menuH = 290;
+    const menuW = 232;
+    const estimatedItems = 6 + (playlists.length > 0 ? playlists.length + 1 : 0) + (activePlaylistId ? 1 : 0);
+    const menuH = Math.min(window.innerHeight - 24, estimatedItems * 36 + 24);
     const x = Math.min(window.innerWidth - menuW - 12, Math.max(12, e.clientX - menuW + 24));
     const y = Math.min(window.innerHeight - menuH - 12, Math.max(12, e.clientY + 6));
     setMenuState({ track, x, y });
   };
 
   if (tracks.length === 0) {
+    if (isSearchActive) {
+      return (
+        <div className="empty-state">
+          <div className="empty-icon-wrap">
+            <SearchX size={28} />
+          </div>
+          <h3>Tidak Ditemukan Hasil</h3>
+          <p>Tidak ada judul, artis, atau album yang cocok dengan kata kunci pencarianmu.</p>
+          {onClearSearch && (
+            <div className="empty-cta-row">
+              <button className="glass-btn glass-btn-accent" onClick={onClearSearch}>
+                Hapus Pencarian
+              </button>
+            </div>
+          )}
+        </div>
+      );
+    }
+
     return (
       <div className="empty-state">
         <div className="empty-icon-wrap">
@@ -114,9 +156,11 @@ export const TrackList: React.FC<TrackListProps> = ({
             <button className="glass-btn" onClick={onPickFolder}>
               <FolderOpen size={15} /> Pilih Folder
             </button>
-            <button className="glass-btn" onClick={onLoadDemo}>
-              <Sparkles size={15} style={{ color: 'var(--accent-secondary)' }} /> Coba 3 Lagu Demo
-            </button>
+            {showDemoCta && (
+              <button className="glass-btn" onClick={onLoadDemo}>
+                <Sparkles size={15} style={{ color: 'var(--accent-secondary)' }} /> Coba 3 Lagu Demo
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -237,6 +281,7 @@ export const TrackList: React.FC<TrackListProps> = ({
                   className={`track-action-btn ${isLiked ? 'liked' : ''}`}
                   onClick={() => onToggleFavorite(track.id)}
                   title={isLiked ? 'Hapus dari Favorit' : 'Tambah ke Favorit'}
+                  aria-label={isLiked ? 'Hapus dari Favorit' : 'Tambah ke Favorit'}
                 >
                   <Heart size={15} fill={isLiked ? 'currentColor' : 'none'} />
                 </button>
@@ -244,6 +289,7 @@ export const TrackList: React.FC<TrackListProps> = ({
                   className="track-action-btn"
                   onClick={() => onAddToQueue(track)}
                   title="Tambah ke Antrean"
+                  aria-label="Tambah ke Antrean"
                 >
                   <ListEnd size={15} />
                 </button>
@@ -251,6 +297,7 @@ export const TrackList: React.FC<TrackListProps> = ({
                   className="track-action-btn"
                   onClick={(e) => openMenu(e, track)}
                   title="Opsi lainnya"
+                  aria-label="Opsi lainnya"
                 >
                   <MoreHorizontal size={16} />
                 </button>
@@ -262,6 +309,7 @@ export const TrackList: React.FC<TrackListProps> = ({
 
       {menuState && (
         <div
+          ref={menuRef}
           className="context-menu glass-strong"
           style={{ left: menuState.x, top: menuState.y }}
           onClick={(e) => e.stopPropagation()}

@@ -54,8 +54,25 @@ function openDb(): Promise<IDBDatabase> {
         db.createObjectStore(PLAYLISTS_STORE, { keyPath: 'id' });
       }
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    request.onerror = () => {
+      dbPromise = null;
+      reject(request.error);
+    };
+    request.onblocked = () => {
+      dbPromise = null;
+      reject(new Error('IndexedDB blocked'));
+    };
   });
   return dbPromise;
 }
@@ -168,24 +185,82 @@ export async function deletePlaylistFromDb(id: string): Promise<void> {
 export function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    if (!raw) return { ...DEFAULT_SETTINGS, eq: { ...DEFAULT_SETTINGS.eq, gains: [...DEFAULT_SETTINGS.eq.gains] } };
+    if (!raw) {
+      return {
+        ...DEFAULT_SETTINGS,
+        eq: { ...DEFAULT_SETTINGS.eq, gains: [...DEFAULT_SETTINGS.eq.gains] },
+      };
+    }
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    const validRepeat =
+      parsed.repeat === 'off' || parsed.repeat === 'all' || parsed.repeat === 'one'
+        ? parsed.repeat
+        : DEFAULT_SETTINGS.repeat;
+    const validViz =
+      parsed.visualizerMode === 'bars' ||
+      parsed.visualizerMode === 'radial' ||
+      parsed.visualizerMode === 'wave'
+        ? parsed.visualizerMode
+        : DEFAULT_SETTINGS.visualizerMode;
+    const safeVolume =
+      typeof parsed.volume === 'number' && Number.isFinite(parsed.volume)
+        ? Math.max(0, Math.min(1, parsed.volume))
+        : DEFAULT_SETTINGS.volume;
+    const safeRate =
+      typeof parsed.playbackRate === 'number' && Number.isFinite(parsed.playbackRate)
+        ? Math.max(0.5, Math.min(2, parsed.playbackRate))
+        : DEFAULT_SETTINGS.playbackRate;
+    const safePreamp =
+      typeof parsed.eq?.preamp === 'number' && Number.isFinite(parsed.eq.preamp)
+        ? Math.max(-12, Math.min(12, parsed.eq.preamp))
+        : DEFAULT_SETTINGS.eq.preamp;
+    const safeGains =
+      Array.isArray(parsed.eq?.gains) && parsed.eq.gains.length === 10
+        ? parsed.eq.gains.map((g) =>
+            typeof g === 'number' && Number.isFinite(g) ? Math.max(-12, Math.min(12, g)) : 0
+          )
+        : [...DEFAULT_SETTINGS.eq.gains];
+
     return {
       ...DEFAULT_SETTINGS,
-      ...parsed,
+      volume: safeVolume,
+      muted: typeof parsed.muted === 'boolean' ? parsed.muted : DEFAULT_SETTINGS.muted,
+      shuffle: typeof parsed.shuffle === 'boolean' ? parsed.shuffle : DEFAULT_SETTINGS.shuffle,
+      repeat: validRepeat,
+      playbackRate: safeRate,
+      visualizerMode: validViz,
+      visualizerEnabled:
+        typeof parsed.visualizerEnabled === 'boolean'
+          ? parsed.visualizerEnabled
+          : DEFAULT_SETTINGS.visualizerEnabled,
+      backgroundSafeMode:
+        typeof parsed.backgroundSafeMode === 'boolean'
+          ? parsed.backgroundSafeMode
+          : DEFAULT_SETTINGS.backgroundSafeMode,
       eq: {
-        ...DEFAULT_SETTINGS.eq,
-        ...(parsed.eq || {}),
-        gains:
-          Array.isArray(parsed.eq?.gains) && parsed.eq.gains.length === 10
-            ? parsed.eq.gains
-            : [...DEFAULT_SETTINGS.eq.gains],
+        enabled:
+          typeof parsed.eq?.enabled === 'boolean'
+            ? parsed.eq.enabled
+            : DEFAULT_SETTINGS.eq.enabled,
+        preset:
+          typeof parsed.eq?.preset === 'string' && parsed.eq.preset.trim()
+            ? parsed.eq.preset
+            : DEFAULT_SETTINGS.eq.preset,
+        preamp: safePreamp,
+        gains: safeGains,
       },
-      favoriteIds: Array.isArray(parsed.favoriteIds) ? parsed.favoriteIds : [],
-      recentIds: Array.isArray(parsed.recentIds) ? parsed.recentIds : [],
+      favoriteIds: Array.isArray(parsed.favoriteIds)
+        ? parsed.favoriteIds.filter((id): id is string => typeof id === 'string')
+        : [],
+      recentIds: Array.isArray(parsed.recentIds)
+        ? parsed.recentIds.filter((id): id is string => typeof id === 'string')
+        : [],
     };
   } catch {
-    return { ...DEFAULT_SETTINGS, eq: { ...DEFAULT_SETTINGS.eq, gains: [...DEFAULT_SETTINGS.eq.gains] } };
+    return {
+      ...DEFAULT_SETTINGS,
+      eq: { ...DEFAULT_SETTINGS.eq, gains: [...DEFAULT_SETTINGS.eq.gains] },
+    };
   }
 }
 

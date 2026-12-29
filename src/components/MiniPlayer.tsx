@@ -129,6 +129,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
               style={{ width: 30, height: 30 }}
               onClick={onOpenSleepTimer}
               title="Sleep Timer"
+              aria-label="Sleep Timer"
             >
               <Moon size={14} />
             </button>
@@ -137,6 +138,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
               style={{ width: 30, height: 30 }}
               onClick={onOpenEq}
               title="Equalizer"
+              aria-label="Equalizer"
             >
               <SlidersHorizontal size={14} />
             </button>
@@ -237,6 +239,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
             onChange={(e) => onSeek(parseFloat(e.target.value))}
             className="range-slider"
             disabled={!track}
+            aria-label="Posisi putar"
             style={{
               background: `linear-gradient(90deg, var(--accent-primary) 0%, var(--accent-secondary) ${pct}%, rgba(255,255,255,0.14) ${pct}%)`,
             }}
@@ -249,22 +252,28 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
             className={`icon-btn ${shuffle ? 'active' : ''}`}
             onClick={onToggleShuffle}
             title="Shuffle"
+            aria-label="Shuffle"
           >
             <Shuffle size={15} />
           </button>
 
           <div className="transport-controls">
-            <button className="icon-btn" onClick={onPrev} title="Sebelumnya">
+            <button className="icon-btn" onClick={onPrev} title="Sebelumnya" aria-label="Sebelumnya">
               <SkipBack size={18} fill="currentColor" />
             </button>
-            <button className="play-btn-main" onClick={onTogglePlay} title="Putar / Jeda">
+            <button
+              className="play-btn-main"
+              onClick={onTogglePlay}
+              title="Putar / Jeda"
+              aria-label={isPlaying ? 'Jeda' : 'Putar'}
+            >
               {isPlaying ? (
                 <Pause size={20} fill="currentColor" />
               ) : (
                 <Play size={20} fill="currentColor" style={{ marginLeft: 2 }} />
               )}
             </button>
-            <button className="icon-btn" onClick={onNext} title="Berikutnya">
+            <button className="icon-btn" onClick={onNext} title="Berikutnya" aria-label="Berikutnya">
               <SkipForward size={18} fill="currentColor" />
             </button>
           </div>
@@ -273,6 +282,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
             className={`icon-btn ${repeat !== 'off' ? 'active' : ''}`}
             onClick={onCycleRepeat}
             title="Repeat"
+            aria-label="Mode Ulang"
           >
             {repeat === 'one' ? <Repeat1 size={15} /> : <Repeat size={15} />}
           </button>
@@ -284,6 +294,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
             style={{ width: 28, height: 28 }}
             onClick={onToggleMute}
             title="Mute"
+            aria-label={muted || volume === 0 ? 'Unmute' : 'Mute'}
           >
             {muted || volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
           </button>
@@ -295,6 +306,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
             value={muted ? 0 : volume}
             onChange={(e) => onVolumeChange(parseFloat(e.target.value))}
             className="range-slider"
+            aria-label="Pengatur volume"
             style={{
               background: `linear-gradient(90deg, var(--accent-primary) 0%, var(--accent-secondary) ${volPct}%, rgba(255,255,255,0.14) ${volPct}%)`,
             }}

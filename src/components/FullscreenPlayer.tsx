@@ -150,13 +150,14 @@ export const FullscreenPlayer: React.FC<FullscreenPlayerProps> = ({
           >
             {playbackRate}x
           </button>
-          <button className="icon-btn" onClick={onOpenEq} title="Equalizer">
+          <button className="icon-btn" onClick={onOpenEq} title="Equalizer (E)" aria-label="Equalizer">
             <SlidersHorizontal size={16} />
           </button>
           <button
             className={`icon-btn ${sleepTimer.active ? 'active' : ''}`}
             onClick={onOpenSleepTimer}
-            title="Sleep Timer"
+            title="Sleep Timer (T)"
+            aria-label="Sleep Timer"
           >
             <Moon size={16} />
           </button>
@@ -227,6 +228,8 @@ export const FullscreenPlayer: React.FC<FullscreenPlayerProps> = ({
                 <button
                   className={`track-action-btn ${isFavorite ? 'liked' : ''}`}
                   onClick={onToggleFavorite}
+                  title={isFavorite ? 'Hapus dari Favorit' : 'Simpan ke Favorit'}
+                  aria-label={isFavorite ? 'Hapus dari Favorit' : 'Simpan ke Favorit'}
                 >
                   <Heart size={19} fill={isFavorite ? 'currentColor' : 'none'} />
                 </button>
@@ -248,6 +251,7 @@ export const FullscreenPlayer: React.FC<FullscreenPlayerProps> = ({
               onChange={(e) => onSeek(parseFloat(e.target.value))}
               className="range-slider"
               disabled={!track}
+              aria-label="Posisi putar"
               style={{
                 background: `linear-gradient(90deg, var(--accent-primary) 0%, var(--accent-secondary) ${pct}%, rgba(255,255,255,0.14) ${pct}%)`,
               }}
@@ -256,16 +260,28 @@ export const FullscreenPlayer: React.FC<FullscreenPlayerProps> = ({
           </div>
 
           <div className="transport-controls" style={{ gap: 16 }}>
-            <button className={`icon-btn ${shuffle ? 'active' : ''}`} onClick={onToggleShuffle}>
+            <button
+              className={`icon-btn ${shuffle ? 'active' : ''}`}
+              onClick={onToggleShuffle}
+              title="Acak / Shuffle (S)"
+              aria-label="Shuffle"
+            >
               <Shuffle size={18} />
             </button>
-            <button className="icon-btn" onClick={onPrev}>
+            <button
+              className="icon-btn"
+              onClick={onPrev}
+              title="Sebelumnya (Shift+←)"
+              aria-label="Sebelumnya"
+            >
               <SkipBack size={22} fill="currentColor" />
             </button>
             <button
               className="play-btn-main"
               style={{ width: 54, height: 54 }}
               onClick={onTogglePlay}
+              title={isPlaying ? 'Jeda (Space)' : 'Putar (Space)'}
+              aria-label={isPlaying ? 'Jeda' : 'Putar'}
             >
               {isPlaying ? (
                 <Pause size={24} fill="currentColor" />
@@ -273,12 +289,19 @@ export const FullscreenPlayer: React.FC<FullscreenPlayerProps> = ({
                 <Play size={24} fill="currentColor" style={{ marginLeft: 3 }} />
               )}
             </button>
-            <button className="icon-btn" onClick={onNext}>
+            <button
+              className="icon-btn"
+              onClick={onNext}
+              title="Berikutnya (Shift+→)"
+              aria-label="Berikutnya"
+            >
               <SkipForward size={22} fill="currentColor" />
             </button>
             <button
               className={`icon-btn ${repeat !== 'off' ? 'active' : ''}`}
               onClick={onCycleRepeat}
+              title="Mode Ulang (R)"
+              aria-label="Mode Ulang"
             >
               {repeat === 'one' ? <Repeat1 size={18} /> : <Repeat size={18} />}
             </button>

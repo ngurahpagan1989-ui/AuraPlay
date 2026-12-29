@@ -1,6 +1,6 @@
 import type { LrcLine } from '../types';
 
-const TIMESTAMP_REGEX = /\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
+const TIMESTAMP_REGEX = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
 
 export interface ParsedLyrics {
   synced: boolean;
@@ -15,7 +15,8 @@ export function parseLrc(raw?: string): ParsedLyrics {
 
   const lines: LrcLine[] = [];
   const plainLines: string[] = [];
-  const rawLines = raw.replace(/\r\n/g, '\n').split('\n');
+  const cleanedRaw = raw.replace(/^\uFEFF/, '');
+  const rawLines = cleanedRaw.replace(/\r\n/g, '\n').split('\n');
 
   let offsetMs = 0;
 
@@ -96,6 +97,14 @@ export function formatTime(seconds: number): string {
     return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   }
   return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+export function formatLrcTimestamp(seconds: number): string {
+  const safe = Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
+  const totalCs = Math.round(safe * 100);
+  const mins = Math.floor(totalCs / 6000);
+  const secs = ((totalCs % 6000) / 100).toFixed(2).padStart(5, '0');
+  return `[${String(mins).padStart(2, '0')}:${secs}]`;
 }
 
 export function formatFileSize(bytes?: number): string {

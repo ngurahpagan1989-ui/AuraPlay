@@ -17,7 +17,6 @@ import {
 } from 'lucide-react';
 import type { NavView, Playlist } from '../types';
 
-// lucide-react uses ListOrdered or ListVideo; let's check safe icon import below
 interface SidebarProps {
   activeView: NavView;
   onSelectView: (view: NavView) => void;
@@ -212,6 +211,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
             autoFocus
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                setCreating(false);
+                setNewName('');
+              }
+            }}
             placeholder="Nama playlist..."
             className="glass-input"
             style={{ padding: '6px 10px', fontSize: 12.5 }}
@@ -242,10 +248,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     autoFocus
                     value={renameText}
                     onChange={(e) => setRenameText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.stopPropagation();
+                        setRenamingId(null);
+                        setRenameText('');
+                      }
+                    }}
                     className="glass-input"
                     style={{ padding: '6px 10px', fontSize: 12.5 }}
                     onBlur={() => setRenamingId(null)}
                   />
+                  <button
+                    type="submit"
+                    className="glass-btn glass-btn-accent"
+                    style={{ padding: '6px 9px' }}
+                    onMouseDown={(e) => e.preventDefault()}
+                    aria-label="Simpan nama playlist"
+                  >
+                    <Check size={14} />
+                  </button>
                 </form>
               );
             }

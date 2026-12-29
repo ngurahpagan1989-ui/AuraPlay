@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, Edit3, FileText, Save, Upload, X } from 'lucide-react';
 import type { Track } from '../types';
-import { findActiveLyricIndex, parseLrc } from '../utils/lrcParser';
+import { findActiveLyricIndex, formatLrcTimestamp, parseLrc } from '../utils/lrcParser';
 
 interface LyricsPanelProps {
   track: Track | null;
@@ -31,6 +31,7 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({
   }, [track?.id]);
 
   const parsed = useMemo(() => parseLrc(track?.lyrics), [track?.lyrics]);
+  lineRefs.current.length = parsed.lines.length;
   const activeIdx = useMemo(
     () => (parsed.synced ? findActiveLyricIndex(parsed.lines, currentTime) : -1),
     [parsed, currentTime]
@@ -43,7 +44,13 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({
     const el = lineRefs.current[activeIdx];
     const container = scrollRef.current;
     if (!el || !container) return;
-    const targetTop = el.offsetTop - container.clientHeight / 2 + el.clientHeight / 2;
+    const elRect = el.getBoundingClientRect();
+    const containerRect = container.getBoundingClientRect();
+    const targetTop =
+      container.scrollTop +
+      (elRect.top - containerRect.top) -
+      container.clientHeight / 2 +
+      elRect.height / 2;
     container.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
   }, [activeIdx, parsed.synced, editing]);
 
@@ -58,9 +65,7 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({
   };
 
   const handleInsertTimestamp = () => {
-    const mins = Math.floor(currentTime / 60);
-    const secs = (currentTime % 60).toFixed(2).padStart(5, '0');
-    const tag = `[${String(mins).padStart(2, '0')}:${secs}]`;
+    const tag = formatLrcTimestamp(currentTime);
     setDraft((prev) => (prev ? `${prev}\n${tag}` : tag));
   };
 
@@ -144,6 +149,12 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({
             className="lrc-textarea"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                setEditing(false);
+              }
+            }}
             placeholder={`Contoh format LRC:\n[00:05.00]Baris lirik pertama...\n[00:10.50]Baris lirik kedua...`}
           />
         </div>

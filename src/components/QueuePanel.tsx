@@ -129,6 +129,7 @@ export const QueuePanel: React.FC<QueuePanelProps> = ({
                     onRemovePriorityAt(idx);
                   }}
                   title="Hapus dari antrean"
+                  aria-label="Hapus dari antrean"
                 >
                   <X size={13} />
                 </button>
@@ -148,9 +149,9 @@ export const QueuePanel: React.FC<QueuePanelProps> = ({
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-            {upNextTracks.slice(0, 20).map((trk) => (
+            {upNextTracks.slice(0, 20).map((trk, idx) => (
               <div
-                key={trk.id}
+                key={`${trk.id}-${idx}`}
                 className="track-row"
                 style={{
                   gridTemplateColumns: 'minmax(0, 1fr) auto',

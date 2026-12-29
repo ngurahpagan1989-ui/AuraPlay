@@ -65,6 +65,68 @@ import {
 
 const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5, 2];
 
+interface FileSystemEntryLike {
+  isFile: boolean;
+  isDirectory: boolean;
+  file?: (cb: (f: File) => void, err?: () => void) => void;
+  createReader?: () => {
+    readEntries: (cb: (entries: FileSystemEntryLike[]) => void, err?: () => void) => void;
+  };
+}
+
+async function readEntryFiles(entry: FileSystemEntryLike): Promise<File[]> {
+  if (entry.isFile && entry.file) {
+    return new Promise((resolve) => {
+      entry.file!(
+        (f) => resolve([f]),
+        () => resolve([])
+      );
+    });
+  }
+  if (entry.isDirectory && entry.createReader) {
+    const reader = entry.createReader();
+    const allEntries: FileSystemEntryLike[] = [];
+    while (true) {
+      const batch = await new Promise<FileSystemEntryLike[]>((resolve) => {
+        reader.readEntries(
+          (entries) => resolve(entries),
+          () => resolve([])
+        );
+      });
+      if (batch.length === 0) break;
+      allEntries.push(...batch);
+    }
+    const nested = await Promise.all(allEntries.map(readEntryFiles));
+    return nested.flat();
+  }
+  return [];
+}
+
+async function collectDroppedFiles(dt: DataTransfer): Promise<File[]> {
+  const items = Array.from(dt.items || []);
+  const entries = items
+    .map((item) => {
+      const getEntry = (
+        item as DataTransferItem & { webkitGetAsEntry?: () => FileSystemEntryLike | null }
+      ).webkitGetAsEntry;
+      return typeof getEntry === 'function' ? getEntry.call(item) : null;
+    })
+    .filter((e): e is FileSystemEntryLike => Boolean(e));
+
+  if (entries.length > 0 && entries.some((e) => e.isDirectory)) {
+    const nested = await Promise.all(entries.map(readEntryFiles));
+    const files = nested.flat();
+    if (files.length > 0) return files;
+  }
+  return Array.from(dt.files || []);
+}
+
+function detectImageMime(src: string): string {
+  if (src.startsWith('data:image/jpeg') || src.startsWith('data:image/jpg')) return 'image/jpeg';
+  if (src.startsWith('data:image/webp')) return 'image/webp';
+  return 'image/png';
+}
+
 let initialSeedPromise: Promise<void> | null = null;
 
 async function ensureInitialDemoSeed(): Promise<void> {
@@ -75,7 +137,10 @@ async function ensureInitialDemoSeed(): Promise<void> {
         await saveTrack(item.track, item.blob);
       }
       localStorage.setItem('auraplay_seeded_v1', '1');
-    })();
+    })().catch((err) => {
+      initialSeedPromise = null;
+      throw err;
+    });
   }
   await initialSeedPromise;
 }
@@ -148,6 +213,22 @@ export const App: React.FC = () => {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const dragDepthRef = useRef(0);
+  const playHistoryRef = useRef<string[]>([]);
+
+  // Attach non-standard folder upload attributes imperatively to avoid React DOM warnings
+  useEffect(() => {
+    const input = folderInputRef.current;
+    if (input) {
+      input.setAttribute('webkitdirectory', '');
+      input.setAttribute('directory', '');
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -239,7 +320,11 @@ export const App: React.FC = () => {
         const refreshed = await getAllTracks();
         setTracks(refreshed);
         setPlaybackOrderIds((prev) => (prev.length === 0 ? refreshed.map((t) => t.id) : prev));
-        setCurrentTrackId((prev) => prev || demos[0].track.id);
+        setCurrentTrackId((prev) => {
+          if (prev) return prev;
+          setDuration(demos[0].track.duration || 0);
+          return demos[0].track.id;
+        });
         if (!silent) showToast('3 lagu demo siap diputar!');
       } catch {
         if (!silent) showToast('Gagal memuat lagu demo.');
@@ -254,41 +339,60 @@ export const App: React.FC = () => {
   useEffect(() => {
     let active = true;
     (async () => {
-      const [storedTracks, storedPlaylists] = await Promise.all([
-        getAllTracks(),
-        getAllPlaylists(),
-      ]);
-      if (!active) return;
-      setPlaylists(storedPlaylists);
+      try {
+        const [storedTracks, storedPlaylists] = await Promise.all([
+          getAllTracks(),
+          getAllPlaylists(),
+        ]);
+        if (!active) return;
+        setPlaylists(storedPlaylists);
 
-      if (storedTracks.length > 0) {
-        setTracks(storedTracks);
-        setPlaybackOrderIds(storedTracks.map((t) => t.id));
-        setCurrentTrackId(storedTracks[0].id);
-      } else {
-        const firstRunDone = localStorage.getItem('auraplay_seeded_v1');
-        if (!firstRunDone) {
-          await ensureInitialDemoSeed();
-          const seeded = await getAllTracks();
-          if (!active) return;
-          setTracks(seeded);
-          setPlaybackOrderIds(seeded.map((t) => t.id));
-          if (seeded.length > 0) setCurrentTrackId(seeded[0].id);
+        if (storedTracks.length > 0) {
+          setTracks(storedTracks);
+          setPlaybackOrderIds(storedTracks.map((t) => t.id));
+          setCurrentTrackId(storedTracks[0].id);
+          setDuration(storedTracks[0].duration || 0);
+          setMediaViewMode(storedTracks[0].mediaType === 'video' ? 'video' : 'song');
+        } else {
+          const firstRunDone = localStorage.getItem('auraplay_seeded_v1');
+          if (!firstRunDone) {
+            await ensureInitialDemoSeed();
+            const seeded = await getAllTracks();
+            if (!active) return;
+            setTracks(seeded);
+            setPlaybackOrderIds(seeded.map((t) => t.id));
+            if (seeded.length > 0) {
+              setCurrentTrackId(seeded[0].id);
+              setDuration(seeded[0].duration || 0);
+            }
+          }
         }
+      } catch {
+        if (active) showToast('Gagal memuat pustaka lokal.');
       }
     })();
     return () => {
       active = false;
     };
-  }, []);
+  }, [showToast]);
 
   // Core Play Track Routine
   const loadAndPlayTrack = useCallback(
-    async (track: Track, contextIds?: string[], autoPlay = true) => {
+    async (
+      track: Track,
+      contextIds?: string[],
+      autoPlay = true,
+      options?: { recordHistory?: boolean }
+    ) => {
       const blob = await getTrackBlob(track.id);
       if (!blob) {
-        showToast(`File audio untuk "${track.title}" tidak ditemukan.`);
+        showToast(`File media untuk "${track.title}" tidak ditemukan.`);
         return;
+      }
+
+      const prevId = latestRef.current.currentTrack?.id;
+      if (options?.recordHistory !== false && prevId && prevId !== track.id) {
+        playHistoryRef.current = [...playHistoryRef.current.slice(-49), prevId];
       }
 
       setCurrentTrackId(track.id);
@@ -331,6 +435,7 @@ export const App: React.FC = () => {
     priorityQueueIds,
     settings,
     sleepTimer,
+    activeView,
   });
   latestRef.current = {
     currentTrack,
@@ -339,6 +444,7 @@ export const App: React.FC = () => {
     priorityQueueIds,
     settings,
     sleepTimer,
+    activeView,
   };
 
   const playNextTrack = useCallback(
@@ -362,15 +468,24 @@ export const App: React.FC = () => {
 
       if (fromEnded && curSettings.repeat === 'one' && cur) {
         audioEngine.seek(0);
+        setCurrentTime(0);
         await audioEngine.play().catch(() => {});
         return;
       }
 
-      // Priority queue always takes precedence
+      // Priority queue always takes precedence (skip any stale deleted IDs)
       if (pQueue.length > 0) {
-        const [nextId, ...rest] = pQueue;
-        setPriorityQueueIds(rest);
-        const nextTrk = allTracks.find((t) => t.id === nextId);
+        let nextTrk: Track | undefined;
+        let consumeCount = 0;
+        for (let i = 0; i < pQueue.length; i++) {
+          consumeCount = i + 1;
+          const found = allTracks.find((t) => t.id === pQueue[i]);
+          if (found) {
+            nextTrk = found;
+            break;
+          }
+        }
+        setPriorityQueueIds(pQueue.slice(consumeCount));
         if (nextTrk) {
           await loadAndPlayTrack(nextTrk);
           return;
@@ -407,12 +522,30 @@ export const App: React.FC = () => {
   );
 
   const playPrevTrack = useCallback(async () => {
-    const { currentTrack: cur, tracks: allTracks, playbackOrderIds: order } = latestRef.current;
+    const {
+      currentTrack: cur,
+      tracks: allTracks,
+      playbackOrderIds: order,
+      settings: curSettings,
+    } = latestRef.current;
+
     // If more than 3s into current song, restart it
-    if (audioEngine.audio.currentTime > 3) {
-      audioEngine.seek(0);
-      setCurrentTime(0);
+    if (audioEngine.hasLoadedSource() && audioEngine.audio.currentTime > 3) {
+      const clamped = audioEngine.seek(0);
+      setCurrentTime(clamped);
       return;
+    }
+
+    // In shuffle mode, return to previously played track when history exists
+    if (curSettings.shuffle && playHistoryRef.current.length > 0) {
+      while (playHistoryRef.current.length > 0) {
+        const prevId = playHistoryRef.current.pop()!;
+        const prevTrk = allTracks.find((t) => t.id === prevId);
+        if (prevTrk) {
+          await loadAndPlayTrack(prevTrk, undefined, true, { recordHistory: false });
+          return;
+        }
+      }
     }
 
     const validOrder = order.filter((id) => allTracks.some((t) => t.id === id));
@@ -423,11 +556,11 @@ export const App: React.FC = () => {
     const prevIdx = curIdx > 0 ? curIdx - 1 : pool.length - 1;
     const prevTrk = allTracks.find((t) => t.id === pool[prevIdx]);
     if (prevTrk) {
-      await loadAndPlayTrack(prevTrk);
+      await loadAndPlayTrack(prevTrk, undefined, true, { recordHistory: false });
     }
   }, [loadAndPlayTrack]);
 
-  const togglePlayPause = useCallback(async () => {
+  const playCurrent = useCallback(async () => {
     if (!currentTrack) {
       if (tracks.length > 0) {
         await loadAndPlayTrack(tracks[0], tracks.map((t) => t.id));
@@ -435,54 +568,88 @@ export const App: React.FC = () => {
       return;
     }
 
-    // If audio element has no src loaded yet (e.g. just opened app with persisted track)
     if (!audioEngine.hasLoadedSource()) {
       await loadAndPlayTrack(currentTrack);
       return;
     }
 
-    if (isPlaying) {
-      audioEngine.pause();
+    try {
+      audioEngine.resetFade();
+      await audioEngine.play();
+      setIsPlaying(true);
+    } catch {
       setIsPlaying(false);
-    } else {
-      try {
-        audioEngine.resetFade();
-        await audioEngine.play();
-        setIsPlaying(true);
-      } catch {
-        setIsPlaying(false);
-      }
     }
-  }, [currentTrack, tracks, isPlaying, loadAndPlayTrack]);
+  }, [currentTrack, tracks, loadAndPlayTrack]);
+
+  const pauseCurrent = useCallback(() => {
+    audioEngine.pause();
+    setIsPlaying(false);
+  }, []);
+
+  const togglePlayPause = useCallback(async () => {
+    if (isPlaying && audioEngine.hasLoadedSource()) {
+      pauseCurrent();
+    } else {
+      await playCurrent();
+    }
+  }, [isPlaying, pauseCurrent, playCurrent]);
 
   // Subscribe to dual-pipeline AudioEngine events
   useEffect(() => {
     return audioEngine.subscribe({
       onTimeUpdate: (time) => setCurrentTime(time),
-      onLoadedMetadata: (dur) => setDuration(dur),
+      onLoadedMetadata: (dur) => {
+        setDuration(dur);
+        const cur = latestRef.current.currentTrack;
+        if (cur && (!cur.duration || cur.duration <= 0) && dur > 0) {
+          const healed: Track = { ...cur, duration: dur };
+          setTracks((prev) => prev.map((t) => (t.id === cur.id ? healed : t)));
+          void updateTrackMeta(healed).catch(() => {});
+        }
+      },
       onPlay: () => setIsPlaying(true),
       onPause: () => setIsPlaying(false),
       onEnded: () => {
         void playNextTrack(true);
       },
+      onError: (msg) => showToast(msg),
     });
-  }, [playNextTrack]);
+  }, [playNextTrack, showToast]);
 
   // OS Media Session Integration (Android/iOS Lock Screen, Bluetooth & Windows flyout)
   useEffect(() => {
-    if (!('mediaSession' in navigator) || !currentTrack) return;
+    if (!('mediaSession' in navigator)) return;
+    if (!currentTrack) {
+      try {
+        navigator.mediaSession.metadata = null;
+        navigator.mediaSession.playbackState = 'none';
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
     try {
       const isRasterCover =
         currentTrack.coverArt && !currentTrack.coverArt.startsWith('data:image/svg');
       const fallbackIconUrl = new URL('./icons/icon-512.png', window.location.href).href;
       const artwork: MediaImage[] = isRasterCover
         ? [
-            { src: currentTrack.coverArt!, sizes: '512x512', type: 'image/png' },
+            {
+              src: currentTrack.coverArt!,
+              sizes: '512x512',
+              type: detectImageMime(currentTrack.coverArt!),
+            },
             { src: fallbackIconUrl, sizes: '512x512', type: 'image/png' },
           ]
         : [
             { src: fallbackIconUrl, sizes: '512x512', type: 'image/png' },
-            { src: new URL('./icons/icon-192.png', window.location.href).href, sizes: '192x192', type: 'image/png' },
+            {
+              src: new URL('./icons/icon-192.png', window.location.href).href,
+              sizes: '192x192',
+              type: 'image/png',
+            },
           ];
 
       navigator.mediaSession.metadata = new MediaMetadata({
@@ -491,67 +658,80 @@ export const App: React.FC = () => {
         album: currentTrack.album,
         artwork,
       });
-      navigator.mediaSession.setActionHandler('play', () => void togglePlayPause());
-      navigator.mediaSession.setActionHandler('pause', () => void togglePlayPause());
+      navigator.mediaSession.setActionHandler('play', () => void playCurrent());
+      navigator.mediaSession.setActionHandler('pause', () => pauseCurrent());
+      navigator.mediaSession.setActionHandler('stop', () => {
+        pauseCurrent();
+        const clamped = audioEngine.seek(0);
+        setCurrentTime(clamped);
+      });
       navigator.mediaSession.setActionHandler('previoustrack', () => void playPrevTrack());
       navigator.mediaSession.setActionHandler('nexttrack', () => void playNextTrack(false));
       navigator.mediaSession.setActionHandler('seekto', (details) => {
         if (typeof details.seekTime === 'number') {
-          audioEngine.seek(details.seekTime);
-          setCurrentTime(details.seekTime);
+          const clamped = audioEngine.seek(details.seekTime);
+          setCurrentTime(clamped);
         }
       });
       navigator.mediaSession.setActionHandler('seekbackward', (details) => {
         const offset = details.seekOffset || 10;
-        const next = Math.max(0, audioEngine.audio.currentTime - offset);
-        audioEngine.seek(next);
-        setCurrentTime(next);
+        const clamped = audioEngine.seek(Math.max(0, audioEngine.audio.currentTime - offset));
+        setCurrentTime(clamped);
       });
       navigator.mediaSession.setActionHandler('seekforward', (details) => {
         const offset = details.seekOffset || 10;
-        const next = audioEngine.audio.currentTime + offset;
-        audioEngine.seek(next);
-        setCurrentTime(next);
+        const clamped = audioEngine.seek(audioEngine.audio.currentTime + offset);
+        setCurrentTime(clamped);
       });
       audioEngine.syncMediaPosition();
     } catch {
       // ignore unsupported mediaSession actions
     }
-  }, [currentTrack, togglePlayPause, playPrevTrack, playNextTrack]);
+  }, [currentTrack, playCurrent, pauseCurrent, playPrevTrack, playNextTrack]);
 
-  // Wall-clock Sleep Timer countdown (stays accurate even when phone screen is locked!)
+  // Wall-clock Sleep Timer countdown (pure state updates, stays accurate when screen is locked)
   useEffect(() => {
     if (!sleepTimer.active || sleepTimer.mode !== 'duration') return;
-    const tick = () => {
-      setSleepTimer((prev) => {
-        if (!prev.active || prev.mode !== 'duration') return prev;
-        const remaining = prev.endTimestamp
-          ? Math.max(0, Math.ceil((prev.endTimestamp - Date.now()) / 1000))
-          : Math.max(0, prev.remainingSec - 1);
+    let resetFadeTimeout: number | null = null;
 
-        if (remaining <= 5 && remaining > 0) {
-          audioEngine.setFadeMultiplier(remaining / 5, 0.9);
-        }
-        if (remaining <= 0) {
-          audioEngine.pause();
-          setIsPlaying(false);
-          window.setTimeout(() => audioEngine.resetFade(), 120);
-          showToast('Sleep Timer selesai — musik dijeda');
-          return { active: false, mode: 'duration', remainingSec: 0, totalSec: 0 };
-        }
-        return remaining === prev.remainingSec ? prev : { ...prev, remainingSec: remaining };
-      });
+    const tick = () => {
+      const cur = latestRef.current.sleepTimer;
+      if (!cur.active || cur.mode !== 'duration') return;
+
+      const remaining = cur.endTimestamp
+        ? Math.max(0, Math.ceil((cur.endTimestamp - Date.now()) / 1000))
+        : Math.max(0, cur.remainingSec - 1);
+
+      if (remaining <= 5 && remaining > 0) {
+        audioEngine.setFadeMultiplier(remaining / 5, 0.9);
+      }
+
+      if (remaining <= 0) {
+        audioEngine.pause();
+        setIsPlaying(false);
+        resetFadeTimeout = window.setTimeout(() => audioEngine.resetFade(), 120);
+        showToast('Sleep Timer selesai — musik dijeda');
+        setSleepTimer({ active: false, mode: 'duration', remainingSec: 0, totalSec: 0 });
+        return;
+      }
+
+      if (remaining !== cur.remainingSec) {
+        setSleepTimer((prev) =>
+          prev.active && prev.mode === 'duration' ? { ...prev, remainingSec: remaining } : prev
+        );
+      }
     };
 
     const id = window.setInterval(tick, 1000);
     document.addEventListener('visibilitychange', tick);
     return () => {
       window.clearInterval(id);
+      if (resetFadeTimeout !== null) window.clearTimeout(resetFadeTimeout);
       document.removeEventListener('visibilitychange', tick);
     };
   }, [sleepTimer.active, sleepTimer.mode, showToast]);
 
-  // File & Folder Import Handler (supports pairing .mp3 + .lrc!)
+  // File & Folder Import Handler (supports pairing .mp3/.mp4 + .lrc!)
   const handleImportFiles = useCallback(
     async (fileList: FileList | File[]) => {
       const files = Array.from(fileList);
@@ -571,14 +751,20 @@ export const App: React.FC = () => {
       try {
         const lrcMap = new Map<string, string>();
         for (const lf of lrcFiles) {
-          const text = await lf.text();
-          lrcMap.set(stripExtension(lf.name).toLowerCase(), text);
+          try {
+            const text = await lf.text();
+            lrcMap.set(stripExtension(lf.name).toLowerCase(), text);
+          } catch {
+            // skip unreadable lrc file
+          }
         }
 
         // Case 1: Only .lrc files dropped/selected -> match existing tracks or attach to active track
         if (mediaFiles.length === 0 && lrcFiles.length > 0) {
           let updatedCount = 0;
-          const nextTracks = [...tracks];
+          const nextTracks = [...latestRef.current.tracks];
+          const activeCur = latestRef.current.currentTrack;
+
           for (const [base, text] of lrcMap.entries()) {
             const matchIdx = nextTracks.findIndex(
               (t) =>
@@ -590,8 +776,8 @@ export const App: React.FC = () => {
               nextTracks[matchIdx] = updated;
               await updateTrackMeta(updated);
               updatedCount++;
-            } else if (lrcFiles.length === 1 && currentTrack) {
-              const curIdx = nextTracks.findIndex((t) => t.id === currentTrack.id);
+            } else if (lrcFiles.length === 1 && activeCur) {
+              const curIdx = nextTracks.findIndex((t) => t.id === activeCur.id);
               if (curIdx >= 0) {
                 const updated = { ...nextTracks[curIdx], lyrics: text };
                 nextTracks[curIdx] = updated;
@@ -611,28 +797,86 @@ export const App: React.FC = () => {
 
         // Case 2: Audio & Video files imported (optionally paired with .lrc)
         const newlyAdded: Track[] = [];
-        for (const file of mediaFiles) {
-          const base = stripExtension(file.name).toLowerCase();
-          const pairedLrc = lrcMap.get(base);
-          const meta = await extractTrackMetadata(file, pairedLrc);
-          await saveTrack(meta, file);
-          newlyAdded.push(meta);
+        const matchedLrcKeys = new Set<string>();
+        let failedCount = 0;
+        let quotaExceeded = false;
+        const baseNow = Date.now();
+
+        for (let i = 0; i < mediaFiles.length; i++) {
+          const file = mediaFiles[i];
+          try {
+            const base = stripExtension(file.name).toLowerCase();
+            const pairedLrc = lrcMap.get(base);
+            if (pairedLrc !== undefined) matchedLrcKeys.add(base);
+            const meta = await extractTrackMetadata(file, pairedLrc, baseNow + i);
+            await saveTrack(meta, file);
+            newlyAdded.push(meta);
+          } catch (err) {
+            failedCount++;
+            if (err instanceof DOMException && err.name === 'QuotaExceededError') {
+              quotaExceeded = true;
+              break;
+            }
+          }
+        }
+
+        // Also pair any remaining .lrc files against existing tracks
+        let extraLyricsMatched = 0;
+        if (lrcMap.size > matchedLrcKeys.size) {
+          const existing = await getAllTracks();
+          for (const [base, text] of lrcMap.entries()) {
+            if (matchedLrcKeys.has(base)) continue;
+            const target = existing.find(
+              (t) =>
+                stripExtension(t.fileName).toLowerCase() === base ||
+                t.title.toLowerCase() === base
+            );
+            if (target) {
+              await updateTrackMeta({ ...target, lyrics: text });
+              extraLyricsMatched++;
+            }
+          }
         }
 
         const refreshed = await getAllTracks();
         setTracks(refreshed);
-        setPlaybackOrderIds(refreshed.map((t) => t.id));
-        if (!currentTrackId && newlyAdded.length > 0) {
+        setPlaybackOrderIds((prev) =>
+          prev.length === 0 || latestRef.current.activeView === 'library'
+            ? refreshed.map((t) => t.id)
+            : prev
+        );
+        if (!latestRef.current.currentTrack && newlyAdded.length > 0) {
           await loadAndPlayTrack(newlyAdded[0], refreshed.map((t) => t.id), false);
         }
+
+        if (quotaExceeded) {
+          showToast(
+            newlyAdded.length > 0
+              ? `Penyimpanan browser penuh! Hanya ${newlyAdded.length} file berhasil disimpan.`
+              : 'Penyimpanan browser penuh — hapus beberapa file besar terlebih dahulu.'
+          );
+          return;
+        }
+
+        if (newlyAdded.length === 0 && extraLyricsMatched === 0) {
+          showToast('File gagal diimpor. Pastikan file tidak rusak.');
+          return;
+        }
+
         const vidCount = newlyAdded.filter((t) => t.mediaType === 'video').length;
         const audCount = newlyAdded.length - vidCount;
-        const summary =
+        let summary =
           vidCount > 0 && audCount > 0
             ? `${audCount} audio & ${vidCount} video MP4 ditambahkan!`
             : vidCount > 0
               ? `${vidCount} video MP4 berhasil ditambahkan!`
               : `${audCount} lagu berhasil ditambahkan ke pustaka!`;
+        if (extraLyricsMatched > 0) {
+          summary += ` (+${extraLyricsMatched} lirik)`;
+        }
+        if (failedCount > 0) {
+          summary += ` (${failedCount} gagal)`;
+        }
         showToast(summary);
       } catch {
         showToast('Sebagian file gagal diimpor.');
@@ -640,10 +884,10 @@ export const App: React.FC = () => {
         setImporting(false);
       }
     },
-    [tracks, currentTrack, currentTrackId, loadAndPlayTrack, showToast]
+    [loadAndPlayTrack, showToast]
   );
 
-  // Window Drag & Drop Events
+  // Window Drag & Drop Events (supports dropping individual files or entire folders)
   useEffect(() => {
     const hasFiles = (e: DragEvent) =>
       Array.from(e.dataTransfer?.types || []).includes('Files');
@@ -669,8 +913,10 @@ export const App: React.FC = () => {
       e.preventDefault();
       dragDepthRef.current = 0;
       setIsDraggingFiles(false);
-      if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
-        void handleImportFiles(e.dataTransfer.files);
+      if (e.dataTransfer) {
+        void collectDroppedFiles(e.dataTransfer).then((dropped) => {
+          if (dropped.length > 0) void handleImportFiles(dropped);
+        });
       }
     };
 
@@ -689,20 +935,32 @@ export const App: React.FC = () => {
   // Global Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      const inputType =
+        target instanceof HTMLInputElement ? target.type.toLowerCase() : '';
+      const isRangeInput = tag === 'INPUT' && inputType === 'range';
+      const isTextTyping =
+        (tag === 'INPUT' &&
+          !['range', 'button', 'checkbox', 'radio', 'submit', 'reset'].includes(inputType)) ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        Boolean(target?.isContentEditable);
 
       if (e.key === 'Escape') {
         if (showEq) setShowEq(false);
         else if (showSleepTimer) setShowSleepTimer(false);
         else if (showShortcuts) setShowShortcuts(false);
         else if (showInstall) setShowInstall(false);
+        else if (mobileMenuOpen) setMobileMenuOpen(false);
         else if (fullscreen) setFullscreen(false);
         else if (miniMode) setMiniMode(false);
         return;
       }
 
-      if (typing) return;
+      if (isTextTyping) return;
+      // Never hijack browser/OS shortcuts like Ctrl+R, Ctrl+F, Ctrl+P, Ctrl+S, Cmd+L
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -714,21 +972,32 @@ export const App: React.FC = () => {
         e.preventDefault();
         void playPrevTrack();
       } else if (e.key === 'ArrowRight') {
+        if (isRangeInput) return;
         e.preventDefault();
-        const next = audioEngine.audio.currentTime + 5;
-        audioEngine.seek(next);
-        setCurrentTime(next);
+        if (!latestRef.current.currentTrack || !audioEngine.hasLoadedSource()) return;
+        const clamped = audioEngine.seek(audioEngine.audio.currentTime + 5);
+        setCurrentTime(clamped);
       } else if (e.key === 'ArrowLeft') {
+        if (isRangeInput) return;
         e.preventDefault();
-        const next = Math.max(0, audioEngine.audio.currentTime - 5);
-        audioEngine.seek(next);
-        setCurrentTime(next);
+        if (!latestRef.current.currentTrack || !audioEngine.hasLoadedSource()) return;
+        const clamped = audioEngine.seek(Math.max(0, audioEngine.audio.currentTime - 5));
+        setCurrentTime(clamped);
       } else if (e.key === 'ArrowUp') {
+        if (isRangeInput) return;
         e.preventDefault();
-        setSettings((p) => ({ ...p, muted: false, volume: Math.min(1, +(p.volume + 0.05).toFixed(2)) }));
+        setSettings((p) => ({
+          ...p,
+          muted: false,
+          volume: Math.min(1, +(p.volume + 0.05).toFixed(2)),
+        }));
       } else if (e.key === 'ArrowDown') {
+        if (isRangeInput) return;
         e.preventDefault();
-        setSettings((p) => ({ ...p, volume: Math.max(0, +(p.volume - 0.05).toFixed(2)) }));
+        setSettings((p) => {
+          const nextVol = Math.max(0, +(p.volume - 0.05).toFixed(2));
+          return { ...p, volume: nextVol, muted: nextVol === 0 };
+        });
       } else if (e.key.toLowerCase() === 'm') {
         setSettings((p) => ({ ...p, muted: !p.muted }));
       } else if (e.key.toLowerCase() === 's') {
@@ -767,6 +1036,7 @@ export const App: React.FC = () => {
     showSleepTimer,
     showShortcuts,
     showInstall,
+    mobileMenuOpen,
     fullscreen,
     miniMode,
     togglePlayPause,
@@ -863,7 +1133,9 @@ export const App: React.FC = () => {
   const handleDeleteTrack = async (trackId: string) => {
     await deleteTrackFromDb(trackId);
     setTracks((prev) => prev.filter((t) => t.id !== trackId));
+    setPlaybackOrderIds((prev) => prev.filter((id) => id !== trackId));
     setPriorityQueueIds((prev) => prev.filter((id) => id !== trackId));
+    playHistoryRef.current = playHistoryRef.current.filter((id) => id !== trackId);
     setSettings((prev) => ({
       ...prev,
       favoriteIds: prev.favoriteIds.filter((id) => id !== trackId),
@@ -881,13 +1153,13 @@ export const App: React.FC = () => {
     setPlaylists(updatedPlaylists);
 
     if (currentTrackId === trackId) {
-      audioEngine.pause();
+      audioEngine.clear();
       setIsPlaying(false);
       setCurrentTrackId(null);
       setCurrentTime(0);
       setDuration(0);
     }
-    showToast('Lagu dihapus dari pustaka');
+    showToast('Media dihapus dari pustaka');
   };
 
   // Queue helpers
@@ -1039,7 +1311,7 @@ export const App: React.FC = () => {
       sub: `${displayedTracks.length} lagu • Seret ikon garis di kiri lagu untuk mengubah urutan`,
       emptyTitle: 'Playlist Masih Kosong',
       emptySub:
-        'Buka "Semua Lagu", klik ikon titik tiga (⋯) pada lagu pilihanmu, lalu pilih "Tambah ke Playlist".',
+        'Buka "Semua Media", klik ikon titik tiga (⋯) pada lagu pilihanmu, lalu pilih "Tambah ke Playlist".',
     };
   }, [activeView, displayedTracks.length, priorityQueueTracks.length, upNextTracks.length, activePlaylist]);
 
@@ -1057,8 +1329,21 @@ export const App: React.FC = () => {
   };
 
   const handleSeek = (time: number) => {
-    audioEngine.seek(time);
-    setCurrentTime(time);
+    if (!currentTrack) return;
+    if (!audioEngine.hasLoadedSource()) {
+      setCurrentTime(time);
+      void (async () => {
+        const blob = await getTrackBlob(currentTrack.id);
+        if (!blob) return;
+        audioEngine.loadBlob(blob, currentTrack.coverArt);
+        audioEngine.setPlaybackRate(settings.playbackRate);
+        const clamped = audioEngine.seek(time);
+        setCurrentTime(clamped);
+      })();
+      return;
+    }
+    const clamped = audioEngine.seek(time);
+    setCurrentTime(clamped);
   };
 
   const handleEqChange = (nextEq: EqState) => {
@@ -1086,7 +1371,6 @@ export const App: React.FC = () => {
         ref={folderInputRef}
         type="file"
         multiple
-        webkitdirectory=""
         style={{ display: 'none' }}
         onChange={(e) => {
           if (e.target.files) void handleImportFiles(e.target.files);
@@ -1227,12 +1511,14 @@ export const App: React.FC = () => {
                 </div>
 
                 <div className="toolbar-right">
-                  {(activeView === 'library' || activeView === 'favorites') && (
+                  {(activeView === 'library' ||
+                    activeView === 'videos' ||
+                    activeView === 'favorites') && (
                     <select
                       value={sortBy}
                       onChange={(e) => setSortBy(e.target.value as SortBy)}
                       className="glass-select"
-                      aria-label="Urutkan lagu"
+                      aria-label="Urutkan media"
                     >
                       <option value="added">Terbaru</option>
                       <option value="title">Judul (A–Z)</option>
@@ -1461,10 +1747,13 @@ export const App: React.FC = () => {
                   emptyTitle={viewMeta.emptyTitle}
                   emptySubtitle={viewMeta.emptySub}
                   showImportCtas={activeView === 'library' || activeView === 'videos'}
+                  showDemoCta={activeView === 'library' && !hasDemoTracks}
+                  isSearchActive={searchQuery.trim().length > 0}
+                  onClearSearch={() => setSearchQuery('')}
                   onPlayTrack={(track) =>
                     void loadAndPlayTrack(
                       track,
-                      displayedTracks.map((t) => t.id)
+                      activeView === 'queue' ? undefined : displayedTracks.map((t) => t.id)
                     )
                   }
                   onTogglePlayPause={() => void togglePlayPause()}
@@ -1703,7 +1992,8 @@ export const App: React.FC = () => {
             showToast('Musik akan berhenti setelah lagu ini selesai');
             setShowSleepTimer(false);
           }}
-          onAddMinutes={(min) =>
+          onAddMinutes={(min) => {
+            audioEngine.resetFade();
             setSleepTimer((prev) => {
               const extra = min * 60;
               const baseEnd = prev.endTimestamp || Date.now() + prev.remainingSec * 1000;
@@ -1713,8 +2003,8 @@ export const App: React.FC = () => {
                 totalSec: prev.totalSec + extra,
                 endTimestamp: baseEnd + extra * 1000,
               };
-            })
-          }
+            });
+          }}
           onCancel={() => {
             audioEngine.resetFade();
             setSleepTimer({ active: false, mode: 'duration', remainingSec: 0, totalSec: 0 });

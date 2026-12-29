@@ -141,6 +141,10 @@ function makeCoverDataUrl(
     }
   }
 
+  const safeTitle = title
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
     <defs>
       <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
@@ -151,7 +155,7 @@ function makeCoverDataUrl(
     </defs>
     <rect width="512" height="512" fill="url(#bg)"/>
     <circle cx="256" cy="236" r="134" fill="rgba(7,9,18,0.28)" stroke="rgba(255,255,255,0.34)" stroke-width="2"/>
-    <text x="256" y="424" text-anchor="middle" fill="#ffffff" font-family="system-ui, sans-serif" font-size="30" font-weight="700">${title}</text>
+    <text x="256" y="424" text-anchor="middle" fill="#ffffff" font-family="system-ui, sans-serif" font-size="30" font-weight="700">${safeTitle}</text>
   </svg>`;
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
@@ -388,6 +392,7 @@ export async function generateDemoTracks(): Promise<Array<{ track: Track; blob: 
       album: cfg.album,
       duration,
       fileName: `${cfg.artist} - ${cfg.title}.wav`,
+      mediaType: 'audio',
       coverArt,
       palette,
       lyrics: cfg.lyrics,

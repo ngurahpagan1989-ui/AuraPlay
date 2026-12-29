@@ -23,12 +23,13 @@ export const SleepTimerModal: React.FC<SleepTimerModalProps> = ({
   onClose,
 }) => {
   const [customMinutes, setCustomMinutes] = useState('20');
+  const parsedCustom = parseInt(customMinutes, 10);
+  const isCustomValid = Number.isInteger(parsedCustom) && parsedCustom >= 1 && parsedCustom <= 480;
 
   const handleCustomSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const num = parseInt(customMinutes, 10);
-    if (num > 0 && num <= 480) {
-      onStartDuration(num);
+    if (isCustomValid) {
+      onStartDuration(parsedCustom);
     }
   };
 
@@ -119,12 +120,19 @@ export const SleepTimerModal: React.FC<SleepTimerModalProps> = ({
                 type="number"
                 min={1}
                 max={480}
+                step={1}
                 value={customMinutes}
                 onChange={(e) => setCustomMinutes(e.target.value)}
                 className="glass-input"
-                placeholder="Durasi kustom (menit)"
+                placeholder="Durasi kustom 1–480 menit"
+                aria-label="Durasi kustom dalam menit"
               />
-              <button type="submit" className="glass-btn glass-btn-accent" style={{ flexShrink: 0 }}>
+              <button
+                type="submit"
+                className="glass-btn glass-btn-accent"
+                style={{ flexShrink: 0, opacity: isCustomValid ? 1 : 0.45 }}
+                disabled={!isCustomValid}
+              >
                 Mulai Timer
               </button>
             </form>

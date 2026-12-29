@@ -2045,6 +2045,16 @@ kbd {
 }
 
 /* Video Surface Cinema Frame */
+.hero-stage.video-active {
+  grid-template-columns: auto minmax(0, 1fr) minmax(240px, 340px);
+}
+
+@media (max-width: 1120px) {
+  .hero-stage.video-active {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+}
+
 .hero-video-box {
   width: 100%;
   aspect-ratio: 16 / 9;

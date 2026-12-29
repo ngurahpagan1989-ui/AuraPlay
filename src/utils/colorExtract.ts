@@ -127,15 +127,18 @@ export async function extractPaletteFromImage(
   imageDataUrl: string,
   fallbackSeed = 'auraplay'
 ): Promise<AdaptivePalette> {
+  if (typeof Image === 'undefined' || typeof document === 'undefined') {
+    return getSeededPalette(fallbackSeed);
+  }
   return new Promise((resolve) => {
     let settled = false;
     const finish = (pal: AdaptivePalette) => {
       if (settled) return;
       settled = true;
-      window.clearTimeout(timer);
+      globalThis.clearTimeout(timer);
       resolve(pal);
     };
-    const timer = window.setTimeout(() => finish(getSeededPalette(fallbackSeed)), 5000);
+    const timer = globalThis.setTimeout(() => finish(getSeededPalette(fallbackSeed)), 5000);
 
     const img = new Image();
     img.crossOrigin = 'anonymous';

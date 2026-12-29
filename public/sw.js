@@ -1,4 +1,4 @@
-const CACHE_NAME = 'auraplay-pwa-v2';
+const CACHE_NAME = 'auraplay-pwa-v3';
 const APP_SHELL = [
   './',
   './index.html',
@@ -50,10 +50,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigation requests: network-first with cached index fallback for offline launch
+  // Navigation requests: network-first (bypassing stale HTTP cache) with cached index fallback
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: 'no-cache' })
         .then((res) => {
           if (res && res.ok) {
             const copy = res.clone();

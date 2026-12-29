@@ -25,9 +25,57 @@
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
     />
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background-color: #07080e;
+        color: #f5f7ff;
+        font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
+    <script>
+      (function () {
+        function showBootNotice(title, detail) {
+          var root = document.getElementById('root');
+          if (!root || window.__AURAPLAY_BOOTED__) return;
+          root.innerHTML =
+            '<div style="min-height:100vh;display:grid;place-items:center;padding:24px;background:radial-gradient(circle at 50% 0%,#15192e,#07080e 70%);">' +
+            '<div style="max-width:460px;padding:24px;border-radius:20px;background:rgba(18,21,35,0.82);border:1px solid rgba(255,255,255,0.14);box-shadow:0 24px 60px rgba(0,0,0,0.55);text-align:center;">' +
+            '<div style="font-size:18px;font-weight:800;margin-bottom:8px;color:#f5f7ff;">' +
+            title +
+            '</div>' +
+            '<div style="font-size:13.5px;line-height:1.6;color:rgba(226,232,255,0.72);margin-bottom:16px;">' +
+            detail +
+            '</div>' +
+            '<button onclick="location.reload()" style="padding:9px 16px;border-radius:11px;border:1px solid rgba(255,255,255,0.22);background:linear-gradient(135deg,#8b5cf6,#06b6d4);color:#fff;font-weight:700;font-size:13px;cursor:pointer;">Muat Ulang Halaman</button>' +
+            '</div></div>';
+        }
+        if (location.protocol === 'file:') {
+          showBootNotice(
+            'Jalankan lewat Server Lokal atau GitHub Pages',
+            'Browser memblokir modul modern jika dibuka langsung lewat file://. Jalankan perintah <b>npm run dev</b> di terminal lalu buka <b>http://localhost:5173</b>.'
+          );
+          return;
+        }
+        setTimeout(function () {
+          if (window.__AURAPLAY_BOOTED__) return;
+          var rawTsx = document.querySelector('script[src$="main.tsx"]');
+          if (rawTsx) {
+            showBootNotice(
+              'Menunggu Build GitHub Pages Selesai...',
+              'Halaman ini masih memuat source mentah (belum ter-build). Tunggu ~30 detik hingga GitHub Actions selesai men-deploy, atau ubah <b>Settings → Pages → Source</b> menjadi <b>GitHub Actions</b>, lalu klik tombol di bawah.'
+            );
+          }
+        }, 3500);
+      })();
+    </script>
   </body>
 </html>
